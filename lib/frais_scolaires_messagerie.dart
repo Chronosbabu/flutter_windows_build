@@ -152,6 +152,26 @@ extension FraisScolairesMessagerie on FraisScolaires {
     });
   }
 
+  /// ✍️ L'école est en train d'écrire au parent (true) ou a arrêté.
+  Future<Map<String, dynamic>> setTypingForParent(
+      String studentId, bool typing) {
+    return _msgPost('/chat/typing', {
+      'student_id': studentId,
+      'side': 'school',
+      'typing': typing,
+    });
+  }
+
+  /// ✍️ Le parent est-il en train d'écrire ? (null = inconnu)
+  Future<bool?> isParentTyping(String studentId) async {
+    final r = await _msgGet('/chat/typing', {
+      'student_id': studentId,
+      'side': 'school',
+    });
+    if (r['success'] != true) return null;
+    return r['typing'] == true;
+  }
+
   /// L'école a ouvert la conversation : les messages du parent passent à
   /// « lu » (le parent voit alors les ✓✓ bleus).
   Future<Map<String, dynamic>> markParentConversationRead(String studentId) {

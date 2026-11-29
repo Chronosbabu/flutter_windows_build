@@ -2603,6 +2603,12 @@ extension FraisScolairesServices on FraisScolaires {
           for (final e in y.eleves)
             if (e.id.isNotEmpty) '${e.id}|${_syncEmpreinteInfos(e)}',
       },
+      'classes': {
+        for (final y in history.entries)
+          for (final e in y.value.eleves)
+            if (e.id.isNotEmpty)
+              '${y.key}|${e.id}|${_syncEmpreinteClasse(e)}',
+      },
       'afp': {
         for (final l in autresFraisPaiementsByYear.values)
           for (final p in l)
@@ -2627,6 +2633,12 @@ extension FraisScolairesServices on FraisScolaires {
       [for (final k in champs) [k, e.customFields[k]]],
     ]));
   }
+
+  // ⚡ Empreinte de la classe et de la section d'un élève (pour une année).
+  // Elle permet de savoir qui a changé la classe depuis la dernière
+  // synchronisation : cet ordinateur, le serveur, ou les deux.
+  String _syncEmpreinteClasse(Eleve e) =>
+      _syncEmpreinte(json.encode([e.section, e.classe]));
 
   String _syncEmpreinteAfp(AutreFraisPaiement p) =>
       _syncEmpreinte(json.encode(p.toJson()));
@@ -2714,8 +2726,10 @@ extension FraisScolairesServices on FraisScolaires {
       }
     }
     final infos = <String>{};
+    final classes = <String>{};
     if (h is Map) {
-      for (final y in h.values) {
+      for (final entree in h.entries) {
+        final y = entree.value;
         if (y is Map && y['eleves'] is List) {
           for (final e in (y['eleves'] as List)) {
             if (e is! Map) continue;
@@ -2723,6 +2737,8 @@ extension FraisScolairesServices on FraisScolaires {
               final el = Eleve.fromJson(Map<String, dynamic>.from(e));
               if (el.id.isNotEmpty) {
                 infos.add('${el.id}|${_syncEmpreinteInfos(el)}');
+                classes.add(
+                    '${entree.key}|${el.id}|${_syncEmpreinteClasse(el)}');
               }
             } catch (_) {}
           }
@@ -2753,6 +2769,7 @@ extension FraisScolairesServices on FraisScolaires {
       'signataires': sig,
       'admins': adm,
       'infos': infos,
+      'classes': classes,
       'afp': afp,
     };
   }
@@ -3016,16 +3033,42 @@ extension FraisScolairesServices on FraisScolaires {
     }
   }
 
+  // ⚡ Classe et section : la version modifiée gagne (avant : le serveur
+  // gagnait toujours, et un changement de classe fait sur cet ordinateur
+  // était annulé à la synchronisation).
+  void _syncFusionnerClasse(Eleve l, Eleve s, String? empreinteBase) {
+    if (s.classe.isEmpty && s.section.isEmpty) return;
+    final String hl = _syncEmpreinteClasse(l);
+    final String hs = _syncEmpreinteClasse(s);
+    if (hl == hs) return;
+    if (empreinteBase != null && hs == empreinteBase) {
+      return; // seul cet ordinateur a changé la classe : il l'enverra
+    }
+    final bool seulServeur = empreinteBase == null ||
+        hl == empreinteBase ||
+        (l.classe.isEmpty && l.section.isEmpty);
+    if (!seulServeur) {
+      // Changée des deux côtés : on garde cet ordinateur.
+      dernierAvertissementsFusion.add(
+          "La classe de ${l.nom} ${l.postNom} ${l.prenom} (${l.id}) a été "
+              "changée sur cet ordinateur (${l.classe}) ET sur un autre "
+              "(${s.classe}) : la classe de cet ordinateur a été gardée. "
+              "Vérifiez sa fiche.");
+      return;
+    }
+    // Seul le serveur a changé (ou première synchronisation) : on le suit.
+    if (s.classe.isNotEmpty) l.classe = s.classe;
+    if (s.section.isNotEmpty) l.section = s.section;
+  }
+
   bool _syncFusionnerEleve(
       Eleve localEleve, Eleve serverEleve, Set<String> baseTx,
-      [Map<String, String> baseInfos = const {}]) {
+      [Map<String, String> baseInfos = const {},
+        String? empreinteBaseClasse]) {
     if (localEleve.id.isEmpty && serverEleve.id.isNotEmpty) {
       localEleve.id = serverEleve.id;
     }
-    if (serverEleve.classe.isNotEmpty) localEleve.classe = serverEleve.classe;
-    if (serverEleve.section.isNotEmpty) {
-      localEleve.section = serverEleve.section;
-    }
+    _syncFusionnerClasse(localEleve, serverEleve, empreinteBaseClasse);
     localEleve.montantMensuelPersonnalise =
         serverEleve.montantMensuelPersonnalise ??
             localEleve.montantMensuelPersonnalise;
@@ -3103,6 +3146,15 @@ extension FraisScolairesServices on FraisScolaires {
     final Map<String, String> baseInfos =
     _syncLireEmpreintes(_syncBase['infos']);
     final Map<String, String> baseAfp = _syncLireEmpreintes(_syncBase['afp']);
+    final Map<String, String> baseClasses =
+    _syncLireEmpreintes(_syncBase['classes']);
+    // ⚡ IDs déjà présents à la dernière synchronisation de cet ordinateur :
+    // un élève avec un de ces IDs est forcément le même enfant, même si son
+    // nom a été modifié depuis.
+    final Set<String> idsDejaSynchronises = {
+      ...?_syncBase['eleves'],
+      ...baseInfos.keys,
+    };
     final Set<String> baseDepenses = _syncBase['depenses'] ?? <String>{};
     final Set<String> baseEntrees = _syncBase['entrees'] ?? <String>{};
     final Set<String> baseSignataires = _syncBase['signataires'] ?? <String>{};
@@ -3229,7 +3281,12 @@ extension FraisScolairesServices on FraisScolaires {
             // de l'un passaient à l'autre). L'élève du serveur garde son ID ;
             // l'élève de CET ordinateur reçoit un nouvel ID, pour que tous
             // les ordinateurs finissent avec les mêmes identifiants.
-            if (!_syncMemeIdentite(l, s) && !_syncPartagentUnPaiement(l, s)) {
+            // Exception : si cet ID était déjà synchronisé, c'est le même
+            // enfant dont le nom a été corrigé (avant : il devenait double,
+            // une fiche avec l'ancien nom et une avec le nouveau).
+            if (!idsDejaSynchronises.contains(s.id) &&
+                !_syncMemeIdentite(l, s) &&
+                !_syncPartagentUnPaiement(l, s)) {
               final String ancien = l.id;
               final String nouveau = generateLocalStudentId(l.nom,
                   idsReserves: idsServeurToutesAnnees);
@@ -3243,7 +3300,8 @@ extension FraisScolairesServices on FraisScolaires {
               continue;
             }
             pris[idx] = true;
-            if (_syncFusionnerEleve(l, s, baseTx, baseInfos)) {
+            if (_syncFusionnerEleve(l, s, baseTx, baseInfos,
+                baseClasses['$year|${s.id}'])) {
               besoinRecalcul = true;
             }
             continue;
@@ -3263,7 +3321,8 @@ extension FraisScolairesServices on FraisScolaires {
             pris[idx] = true;
             final l = instantane[idx];
             if (s.id.isNotEmpty && s.id != l.id) idRemap[s.id] = l.id;
-            if (_syncFusionnerEleve(l, s, baseTx, baseInfos)) {
+            if (_syncFusionnerEleve(l, s, baseTx, baseInfos,
+                baseClasses['$year|${s.id}'])) {
               besoinRecalcul = true;
             }
             continue;

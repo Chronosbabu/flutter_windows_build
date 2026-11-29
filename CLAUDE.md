@@ -6,4 +6,7 @@
 - Faire une sauvegarde ou un commit avant chaque grosse modification.
 - Lancer flutter analyze après chaque changement de l'application.
 - Toujours me demander mon accord avant de modifier l'application du promoteur.
-- Application du promoteur (Flutter) : "/Users/mac/Desktop/promoteur " (attention : le nom du dossier se termine par une espace).
+- Application du promoteur (Flutter) : /Users/mac/AndroidStudioProjects/edupay (ancien emplacement : "/Users/mac/Desktop/promoteur ", dont le nom se termine par une espace).
+- Application des parents (Flutter) : /Users/mac/AndroidStudioProjects/parents
+- Ces deux projets sont accessibles en permanence (additionalDirectories dans .claude/settings.local.json) : je peux y lire et écrire du code comme dans ce projet.
+- Lancer flutter analyze dans le projet concerné après chaque changement de l'application des parents ou du promoteur.

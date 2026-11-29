@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../frais_scolaires.dart';
 import 'messagerie_screen.dart';
+import 'appel_audio_screen.dart';
 
 // ======================================================================
 // Couleurs fixes de la messagerie (style WhatsApp) — elles ne dépendent
@@ -78,6 +80,46 @@ String _listTime(DateTime d) {
 }
 
 int _asInt(dynamic v) => (v as num?)?.toInt() ?? 0;
+
+// ======================================================================
+// Réponses citées — MÊME format que l'application des parents
+// (message_rules.dart) : « ↪ Auteur : extrait\ntexte ».
+// ======================================================================
+const String _kQuoteMarker = '↪ ';
+const int _kQuoteMaxExcerpt = 90;
+const int _kQuoteReserve = 120;
+
+/// (auteur, extrait, texte) ou null si le message n'est pas une réponse.
+(String, String, String)? _parseCitation(String text) {
+  if (!text.startsWith(_kQuoteMarker)) return null;
+  final nl = text.indexOf('\n');
+  if (nl < 0) return null;
+  final head = text.substring(_kQuoteMarker.length, nl);
+  final sep = head.indexOf(' : ');
+  final body = text.substring(nl + 1);
+  if (sep <= 0 || body.trim().isEmpty) return null;
+  return (head.substring(0, sep).trim(), head.substring(sep + 3).trim(), body);
+}
+
+String _plainBody(String text) {
+  final q = _parseCitation(text);
+  return (q == null ? text : q.$3).replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+String _excerptOf(String text) {
+  final b = _plainBody(text);
+  return b.length <= _kQuoteMaxExcerpt
+      ? b
+      : '${b.substring(0, _kQuoteMaxExcerpt - 1)}…';
+}
+
+String _encodeCitation(String author, String quotedText, String body) {
+  final a = author.replaceAll(RegExp(r'[\n:]'), ' ').trim();
+  return '$_kQuoteMarker$a : ${_excerptOf(quotedText)}\n$body';
+}
+
+String _normQuote(String s) =>
+    s.replaceAll('…', '').replaceAll(RegExp(r'\s+'), ' ').trim();
 
 String _initials(String nom) {
   final parts =
@@ -224,6 +266,17 @@ class _MessagesParentsScreenState extends State<MessagesParentsScreen> {
                 ),
               ),
             ),
+          IconButton(
+            icon: const Icon(Icons.phone_callback),
+            tooltip: 'Journal des appels',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => JournalAppelsScreen(
+                    fraisScolaires: widget.fraisScolaires),
+              ),
+            ),
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Actualiser',
@@ -523,6 +576,23 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
   String? _error;
   Timer? _timer;
 
+  /// Message auquel l'école répond (citation).
+  Map<String, dynamic>? _replyTo;
+
+  /// Clé de chaque bulle, pour retrouver un message à l'écran.
+  final Map<String, GlobalKey> _bubbleKeys = {};
+  GlobalKey _keyFor(String id) => _bubbleKeys.putIfAbsent(id, GlobalKey.new);
+  String? _highlightId;
+  Timer? _highlightTimer;
+  bool _jumping = false;
+
+  // ✍️ « écrit… »
+  bool _parentTyping = false;
+  Timer? _typingPoll;
+  bool _typingPolling = false;
+  bool _iAmTyping = false;
+  DateTime? _lastTypingSent;
+
   @override
   void initState() {
     super.initState();
@@ -531,14 +601,186 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
       if (!mounted || _loading || _sending) return;
       _load();
     });
+    _controller.addListener(_onInputChanged);
+    _typingPoll =
+        Timer.periodic(const Duration(seconds: 2), (_) => _pollTyping());
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _typingPoll?.cancel();
+    _highlightTimer?.cancel();
+    if (_iAmTyping) {
+      unawaited(widget.fraisScolaires
+          .setTypingForParent(widget.studentId, false));
+    }
     _controller.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  // ------------------------------------------------------------------
+  // ✍️ « écrit… »
+  // ------------------------------------------------------------------
+  void _onInputChanged() {
+    if (_controller.text.trim().isEmpty) {
+      _stopTyping();
+      return;
+    }
+    final now = DateTime.now();
+    if (_iAmTyping &&
+        _lastTypingSent != null &&
+        now.difference(_lastTypingSent!).inMilliseconds < 3000) {
+      return;
+    }
+    _iAmTyping = true;
+    _lastTypingSent = now;
+    unawaited(widget.fraisScolaires.setTypingForParent(widget.studentId, true));
+  }
+
+  void _stopTyping() {
+    if (!_iAmTyping) return;
+    _iAmTyping = false;
+    _lastTypingSent = null;
+    unawaited(
+        widget.fraisScolaires.setTypingForParent(widget.studentId, false));
+  }
+
+  Future<void> _pollTyping() async {
+    if (_typingPolling || !mounted) return;
+    _typingPolling = true;
+    try {
+      final t = await widget.fraisScolaires.isParentTyping(widget.studentId);
+      if (!mounted || t == null || t == _parentTyping) return;
+      final near = _nearBottom;
+      setState(() => _parentTyping = t);
+      if (t && near) _scrollToBottom();
+      if (!t) unawaited(_load()); // son message arrive sûrement
+    } finally {
+      _typingPolling = false;
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Répondre / aller au message cité
+  // ------------------------------------------------------------------
+  void _startReply(Map<String, dynamic> m) {
+    setState(() => _replyTo = m);
+  }
+
+  Future<void> _menuMessage(Map<String, dynamic> m, Offset? position) async {
+    final text = (m['message'] ?? '').toString();
+    final choix = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.reply),
+            title: const Text('Répondre à ce message'),
+            onTap: () => Navigator.pop(ctx, 'reply'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.copy),
+            title: const Text('Copier le texte'),
+            onTap: () => Navigator.pop(ctx, 'copy'),
+          ),
+        ]),
+      ),
+    );
+    if (!mounted) return;
+    if (choix == 'reply') _startReply(m);
+    if (choix == 'copy') {
+      await Clipboard.setData(ClipboardData(text: _parseCitation(text)?.$3 ?? text));
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Message copié'), duration: Duration(seconds: 1)));
+    }
+  }
+
+  /// Le message d'origine d'une réponse (le plus récent AVANT la réponse,
+  /// du bon auteur, avec le même extrait) ; null s'il n'est pas chargé.
+  Map<String, dynamic>? _findQuoted(Map<String, dynamic> reply) {
+    final q = _parseCitation((reply['message'] ?? '').toString());
+    if (q == null) return null;
+    final wantParent = q.$1.toLowerCase().startsWith('parent');
+    final wanted = _normQuote(q.$2);
+    if (wanted.isEmpty) return null;
+    var end = _messages.indexWhere((m) => m['id'] == reply['id']);
+    if (end < 0) end = _messages.length;
+    Map<String, dynamic>? approx;
+    for (var i = end - 1; i >= 0; i--) {
+      final m = _messages[i];
+      if ((m['sender'] == 'parent') != wantParent) continue;
+      final e = _normQuote(_excerptOf((m['message'] ?? '').toString()));
+      if (e == wanted) return m;
+      if (approx == null &&
+          e.length >= 8 &&
+          (e.startsWith(wanted) || wanted.startsWith(e))) {
+        approx = m;
+      }
+    }
+    return approx;
+  }
+
+  Future<void> _jumpToQuoted(Map<String, dynamic> reply) async {
+    if (_jumping) return;
+    _jumping = true;
+    try {
+      var target = _findQuoted(reply);
+      var pages = 0;
+      while (target == null && _hasMoreOlder && pages < 20 && mounted) {
+        await _loadOlder();
+        pages++;
+        target = _findQuoted(reply);
+      }
+      if (!mounted) return;
+      if (target == null) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Message d'origine introuvable."),
+          duration: Duration(seconds: 2),
+        ));
+        return;
+      }
+      final id = (target['id'] ?? '').toString();
+      final key = _keyFor(id);
+      await WidgetsBinding.instance.endOfFrame;
+
+      // Défilement vers le haut (plus ancien) jusqu'au message
+      var stuck = 0;
+      for (var step = 0; step < 300 && mounted; step++) {
+        final ctx = key.currentContext;
+        if (ctx != null) {
+          if (!ctx.mounted) break;
+          await Scrollable.ensureVisible(ctx,
+              alignment: 0.4,
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.easeInOut);
+          break;
+        }
+        if (!_scroll.hasClients) break;
+        final p = _scroll.position;
+        if (p.pixels <= p.minScrollExtent + 1) {
+          if (++stuck > 20) break;
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          continue;
+        }
+        stuck = 0;
+        final next = (p.pixels - p.viewportDimension * 0.85)
+            .clamp(p.minScrollExtent, p.maxScrollExtent);
+        await _scroll.animateTo(next,
+            duration: const Duration(milliseconds: 110), curve: Curves.linear);
+        await WidgetsBinding.instance.endOfFrame;
+      }
+      if (!mounted) return;
+      _highlightTimer?.cancel();
+      setState(() => _highlightId = id);
+      _highlightTimer = Timer(const Duration(milliseconds: 1800), () {
+        if (mounted) setState(() => _highlightId = null);
+      });
+    } finally {
+      _jumping = false;
+    }
   }
 
   // ------------------------------------------------------------------
@@ -688,8 +930,16 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
   // Envoi d'une réponse
   // ------------------------------------------------------------------
   Future<void> _send() async {
-    final text = _controller.text.trim();
-    if (text.isEmpty || _sending) return;
+    final typed = _controller.text.trim();
+    if (typed.isEmpty || _sending) return;
+    final reply = _replyTo;
+    final text = reply == null
+        ? typed
+        : _encodeCitation(
+            reply['sender'] == 'parent' ? 'Parent' : 'École',
+            (reply['message'] ?? '').toString(),
+            typed);
+    _stopTyping();
 
     // ⚡ PROTECTION — jamais plus de 2000 caractères
     if (text.length > 2000) {
@@ -716,6 +966,7 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
         _sending = false;
         _controller.clear();
         _urgent = false;
+        _replyTo = null;
         if (msg.isNotEmpty &&
             !_messages.any((m) => m['id'] == msg['id'])) {
           _messages = [..._messages, msg];
@@ -774,7 +1025,14 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  if (widget.classe.isNotEmpty)
+                  if (_parentTyping)
+                    const Text('écrit…',
+                        style: TextStyle(
+                            fontSize: 12.5,
+                            color: Color(0xFF9EF0C9),
+                            fontStyle: FontStyle.italic,
+                            fontWeight: FontWeight.w600))
+                  else if (widget.classe.isNotEmpty)
                     Text(widget.classe,
                         style: const TextStyle(
                             fontSize: 12, color: Colors.white70)),
@@ -783,6 +1041,33 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
             ),
           ],
         ),
+        actions: [
+          // 📞 Seule l'école peut appeler le parent.
+          IconButton(
+            icon: const Icon(Icons.call),
+            tooltip: 'Appeler le parent',
+            onPressed: () => appelerParent(
+              context,
+              fraisScolaires: widget.fraisScolaires,
+              studentId: widget.studentId,
+              nomEleve: widget.nomEleve,
+              classe: widget.classe,
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Appels avec ce parent',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => JournalAppelsScreen(
+                  fraisScolaires: widget.fraisScolaires,
+                  studentId: widget.studentId,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: Column(
         children: [
@@ -871,6 +1156,7 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
       }
       children.add(_bubble(m, d));
     }
+    if (_parentTyping) children.add(const _TypingBubble());
 
     return ListView(
       controller: _scroll,
@@ -911,16 +1197,7 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
 
   /// Citation écrite par l'application des parents en tête de message :
   /// (auteur, extrait, texte) ou null.
-  (String, String, String)? _citation(String text) {
-    if (!text.startsWith('↪ ')) return null;
-    final nl = text.indexOf('\n');
-    if (nl < 0) return null;
-    final head = text.substring(2, nl);
-    final sep = head.indexOf(' : ');
-    final body = text.substring(nl + 1);
-    if (sep <= 0 || body.trim().isEmpty) return null;
-    return (head.substring(0, sep).trim(), head.substring(sep + 3).trim(), body);
-  }
+  (String, String, String)? _citation(String text) => _parseCitation(text);
 
   Widget _quoteBox(String auteur, String extrait) {
     // Vu de l'école : « École » = vous-même.
@@ -977,7 +1254,8 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
       }
     }
 
-    return Align(
+    final id = (m['id'] ?? '').toString();
+    final bulle = Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 8),
@@ -1063,7 +1341,13 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
                 // ⚡ Réponse d'un parent à un message (glisser sur WhatsApp) :
                 // « ↪ École : extrait\ntexte » → encadré de citation.
                 if (_citation(text) case final q?) ...[
-                  _quoteBox(q.$1, q.$2),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => _jumpToQuoted(m),
+                      child: _quoteBox(q.$1, q.$2),
+                    ),
+                  ),
                   const SizedBox(height: 4),
                 ],
                 Text(
@@ -1115,6 +1399,62 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
         ),
       ),
     );
+    return GestureDetector(
+      key: _keyFor(id),
+      behavior: HitTestBehavior.opaque,
+      onLongPress: () => _menuMessage(m, null),
+      onSecondaryTapDown: (d) => _menuMessage(m, d.globalPosition),
+      onDoubleTap: () => _startReply(m),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 350),
+        width: double.infinity,
+        color: _highlightId == id
+            ? const Color(0x5534B7F1)
+            : Colors.transparent,
+        child: bulle,
+      ),
+    );
+  }
+
+  Widget _replyPreview() {
+    final r = _replyTo!;
+    final parent = r['sender'] == 'parent';
+    final couleur = parent ? const Color(0xFF1976D2) : _kAccentGreen;
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(10),
+        border: Border(left: BorderSide(color: couleur, width: 4)),
+      ),
+      padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
+      child: Row(children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(parent ? 'Réponse au parent' : 'Réponse à votre message',
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                      color: couleur)),
+              Text(_excerptOf((r['message'] ?? '').toString()),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style:
+                      const TextStyle(fontSize: 13, color: _kTextSecondary)),
+            ],
+          ),
+        ),
+        IconButton(
+          tooltip: 'Annuler la réponse',
+          icon: const Icon(Icons.close, size: 18, color: _kTextSecondary),
+          onPressed: () => setState(() => _replyTo = null),
+        ),
+      ]),
+    );
   }
 
   Widget _buildInput() {
@@ -1127,6 +1467,7 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              if (_replyTo != null) _replyPreview(),
               if (_urgent)
                 Container(
                   width: double.infinity,
@@ -1187,7 +1528,9 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
                       controller: _controller,
                       minLines: 1,
                       maxLines: 5,
-                      maxLength: 2000,
+                      // la citation prend un peu de place (2000 au total)
+                      maxLength:
+                          _replyTo == null ? 2000 : 2000 - _kQuoteReserve,
                       cursorColor: _kAccentGreen,
                       // ⚡ Texte tapé : noir fixe, jamais blanc
                       style: const TextStyle(
@@ -1247,6 +1590,74 @@ class _SchoolChatScreenState extends State<SchoolChatScreen> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// « Le parent écrit… » avec trois points animés (comme WhatsApp).
+class _TypingBubble extends StatefulWidget {
+  const _TypingBubble();
+
+  @override
+  State<_TypingBubble> createState() => _TypingBubbleState();
+}
+
+class _TypingBubbleState extends State<_TypingBubble>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _a = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1200))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _a.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+        decoration: const BoxDecoration(
+          color: _kBubbleOther,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(12),
+            topRight: Radius.circular(12),
+            bottomRight: Radius.circular(12),
+            bottomLeft: Radius.circular(2),
+          ),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Text('Le parent écrit',
+              style: TextStyle(
+                  fontSize: 13.5,
+                  fontStyle: FontStyle.italic,
+                  color: _kTextSecondary)),
+          const SizedBox(width: 6),
+          AnimatedBuilder(
+            animation: _a,
+            builder: (_, _) => Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List.generate(3, (i) {
+                final t = ((_a.value * 3) - i).clamp(0.0, 1.0);
+                final up = t < 0.5 ? t * 2 : (1 - t) * 2;
+                return Container(
+                  width: 6,
+                  height: 6,
+                  margin: EdgeInsets.only(left: 2, bottom: 4 * up),
+                  decoration: BoxDecoration(
+                    color: _kTextSecondary.withValues(alpha: 0.5 + 0.5 * up),
+                    shape: BoxShape.circle,
+                  ),
+                );
+              }),
+            ),
+          ),
+        ]),
       ),
     );
   }

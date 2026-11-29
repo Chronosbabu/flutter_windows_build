@@ -15,6 +15,7 @@ import '../services/export_excel_eleves.dart';
 import 'package:open_file/open_file.dart';
 import '../utils/age_utils.dart';
 import 'import_eleves_json.dart';
+import 'doublons_eleves_screen.dart';
 
 class StudentListScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
@@ -41,6 +42,12 @@ class _StudentListScreenState extends State<StudentListScreen> {
   String? targetPromotionYear;
   final Map<String, bool> passToNextYear = {};
   final Map<String, bool> monterClasse = {};
+
+  /// Classe d'arrivée choisie à la main (élève → classe + section).
+  final Map<String, ClasseCible> classeChoisie = {};
+
+  /// Passation : n'afficher que les élèves qui attendent une décision.
+  bool seulementAVerifier = false;
 
   bool deletionMode = false;
 
@@ -84,9 +91,28 @@ class _StudentListScreenState extends State<StudentListScreen> {
       final matchesClass =
           selectedClassFilter == null || eleve.classe == selectedClassFilter;
       final matchesInfo = !onlyWithoutInfo || !_hasExtraInfo(eleve);
-      return matchesSearch && matchesSection && matchesClass && matchesInfo;
+      final matchesVerif =
+          !promotionMode || !seulementAVerifier || _aDecider(eleve);
+      return matchesSearch &&
+          matchesSection &&
+          matchesClass &&
+          matchesInfo &&
+          matchesVerif;
     }).toList();
   }
+
+  /// Passation : la classe supérieure automatique n'est pas sûre pour cet
+  /// élève (dernière classe, classe inexistante…) et l'école n'a encore
+  /// rien décidé : ni classe choisie, ni redoublement, ni départ.
+  bool _aDecider(Eleve e) {
+    if (!(passToNextYear[e.id] ?? true)) return false;
+    if (!(monterClasse[e.id] ?? true)) return false;
+    if (classeChoisie.containsKey(e.id)) return false;
+    return widget.fraisScolaires.avertissementPromotion(e) != null;
+  }
+
+  int get _nbADecider =>
+      widget.fraisScolaires.currentData.eleves.where(_aDecider).length;
 
   List<Eleve> _applyAdvancedFilters(List<Eleve> base) {
     return base
@@ -444,6 +470,15 @@ class _StudentListScreenState extends State<StudentListScreen> {
     );
   }
 
+  Future<void> _ouvrirDoublons() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) =>
+          DoublonsElevesScreen(fraisScolaires: widget.fraisScolaires),
+    ));
+    if (!mounted) return;
+    setState(() {});
+  }
+
   List<Widget> _buildAppBarActions() {
     if (promotionMode) {
       return [
@@ -495,6 +530,11 @@ class _StudentListScreenState extends State<StudentListScreen> {
         icon: const Icon(Icons.upload_file, color: Colors.lightGreenAccent),
         tooltip: "Importer des informations depuis un fichier JSON",
         onPressed: _importFromJsonFile,
+      ),
+      IconButton(
+        icon: const Icon(Icons.people_alt, color: Colors.purpleAccent),
+        tooltip: "Repérer les élèves en double",
+        onPressed: _ouvrirDoublons,
       ),
       IconButton(
         icon: const Icon(Icons.move_up),
@@ -1379,10 +1419,24 @@ class _StudentListScreenState extends State<StudentListScreen> {
           const Text(
             "Toutes les cases sont cochées par défaut. Décochez \"Passe\" pour "
                 "un abandon (l'élève ne sera pas transféré). Décochez \"Monte\" "
-                "pour un redoublant (il garde la même classe). Appuyez ensuite "
-                "sur ✅ en haut pour valider.",
+                "pour un redoublant (il garde la même classe). Touchez "
+                "\"Classe\" pour choisir vous-même la classe d'arrivée "
+                "(ex. passage au secondaire). Appuyez ensuite sur ✅ en haut "
+                "pour valider.",
             style: TextStyle(fontSize: 12.5, color: Colors.black87),
           ),
+          if (_nbADecider > 0 || seulementAVerifier) ...[
+            const SizedBox(height: 8),
+            FilterChip(
+              avatar: Icon(Icons.warning_amber_rounded,
+                  size: 18, color: Colors.orange.shade800),
+              label: Text(_nbADecider > 0
+                  ? "À vérifier : $_nbADecider élève(s)"
+                  : "À vérifier : aucun"),
+              selected: seulementAVerifier,
+              onSelected: (v) => setState(() => seulementAVerifier = v),
+            ),
+          ],
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -1418,9 +1472,16 @@ class _StudentListScreenState extends State<StudentListScreen> {
   Widget _buildPromotionCard(Eleve e) {
     final bool passe = passToNextYear[e.id] ?? true;
     final bool monte = monterClasse[e.id] ?? true;
-    final String classeApercu = passe
-        ? (monte ? widget.fraisScolaires.computePromotedClasse(e) : e.classe)
-        : "—";
+    final ClasseCible? choix = classeChoisie[e.id];
+    final String classeApercu = !passe
+        ? "—"
+        : choix != null
+        ? (choix.section == e.section
+        ? "${choix.classe} (choisie)"
+        : "${choix.section} - ${choix.classe} (choisie)")
+        : (monte ? widget.fraisScolaires.computePromotedClasse(e) : e.classe);
+    final String? avertissement =
+    _aDecider(e) ? widget.fraisScolaires.avertissementPromotion(e) : null;
     final String age = AgeUtils.libelle(e.dateNaissance);
 
     return Card(
@@ -1453,6 +1514,34 @@ class _StudentListScreenState extends State<StudentListScreen> {
                       fontWeight: FontWeight.w500,
                     ),
                   ),
+                  if (avertissement != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        "⚠️ $avertissement",
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.orange.shade900,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  if (passe)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: const Icon(Icons.edit_location_alt_outlined,
+                            size: 16),
+                        label: Text(choix == null
+                            ? "Classe"
+                            : "Classe : changer / annuler le choix"),
+                        onPressed: () => _choisirClasseArrivee(e),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1481,6 +1570,9 @@ class _StudentListScreenState extends State<StudentListScreen> {
                           ? null
                           : (v) => setState(() {
                         monterClasse[e.id] = v ?? true;
+                        // Redoublant : il garde sa classe, le choix
+                        // manuel éventuel est abandonné.
+                        if (v == false) classeChoisie.remove(e.id);
                       }),
                     ),
                   ],
@@ -1491,6 +1583,81 @@ class _StudentListScreenState extends State<StudentListScreen> {
         ),
       ),
     );
+  }
+
+  /// Choix manuel de la classe d'arrivée d'un élève (toutes les classes de
+  /// toutes les sections), ou retour à la classe proposée automatiquement.
+  Future<void> _choisirClasseArrivee(Eleve e) async {
+    final fs = widget.fraisScolaires;
+    final classes = fs.getAllDisplayClassesWithSection();
+    final actuel = classeChoisie[e.id];
+    final proposee = fs.avertissementPromotion(e) == null
+        ? fs.computePromotedClasse(e)
+        : null;
+
+    // null = fermé sans rien changer ; {} = revenir à l'automatique.
+    final res = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text("Classe d'arrivée — ${e.nom} ${e.postNom} ${e.prenom}"),
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text(
+              "Actuellement : ${e.section} - ${e.classe}",
+              style: const TextStyle(fontSize: 13, color: Colors.black54),
+            ),
+          ),
+          if (actuel != null)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, <String, String>{}),
+              child: Row(children: [
+                const Icon(Icons.undo, size: 18),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(proposee != null
+                      ? "Annuler le choix (classe proposée : $proposee)"
+                      : "Annuler le choix"),
+                ),
+              ]),
+            ),
+          if (classes.isEmpty)
+            const Padding(
+              padding: EdgeInsets.all(24),
+              child: Text(
+                  "Aucune classe configurée dans les Paramètres."),
+            ),
+          for (final c in classes)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, c),
+              child: Row(children: [
+                Icon(
+                  actuel != null &&
+                      actuel.classe == c['classe'] &&
+                      actuel.section == c['section']
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(child: Text("${c['section']} - ${c['label']}")),
+              ]),
+            ),
+        ],
+      ),
+    );
+    if (res == null || !mounted) return;
+    setState(() {
+      if (res.isEmpty) {
+        classeChoisie.remove(e.id);
+      } else {
+        classeChoisie[e.id] = ClasseCible(
+          classe: res['classe']!,
+          section: res['section']!,
+        );
+        monterClasse[e.id] = true;
+      }
+    });
   }
 
   void _bulkSetPass(bool value) {
@@ -1506,6 +1673,8 @@ class _StudentListScreenState extends State<StudentListScreen> {
       for (var e in widget.fraisScolaires.currentData.eleves) {
         monterClasse[e.id] = value;
       }
+      // « Aucun ne monte » = tous redoublent : les choix manuels tombent.
+      if (!value) classeChoisie.clear();
     });
   }
 
@@ -1581,11 +1750,27 @@ class _StudentListScreenState extends State<StudentListScreen> {
 
     if (result == null || result.isEmpty) return;
 
+    if (result.trim() == widget.fraisScolaires.currentYear) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              "« ${result.trim()} » est l'année actuelle. Choisissez ou "
+                  "tapez la NOUVELLE année (ex : 2026-2027).",
+            ),
+          ),
+        );
+      }
+      return;
+    }
+
     setState(() {
       promotionMode = true;
-      targetPromotionYear = result;
+      targetPromotionYear = result.trim();
       passToNextYear.clear();
       monterClasse.clear();
+      classeChoisie.clear();
+      seulementAVerifier = false;
       for (var e in widget.fraisScolaires.currentData.eleves) {
         passToNextYear[e.id] = true;
         monterClasse[e.id] = true;
@@ -1599,21 +1784,63 @@ class _StudentListScreenState extends State<StudentListScreen> {
       targetPromotionYear = null;
       passToNextYear.clear();
       monterClasse.clear();
+      classeChoisie.clear();
+      seulementAVerifier = false;
     });
   }
 
   void _validatePromotion() async {
     if (targetPromotionYear == null) return;
 
+    // Aucun élève ne part dans une classe « au hasard » : ceux dont la
+    // classe supérieure n'est pas sûre doivent avoir une décision.
+    final nbADecider = _nbADecider;
+    if (nbADecider > 0) {
+      final voir = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text("Élèves à vérifier"),
+          content: Text(
+            "$nbADecider élève(s) sont en dernière classe de leur section, "
+                "ou leur classe supérieure n'existe pas dans les Paramètres.\n\n"
+                "Pour chacun, choisissez :\n"
+                "• « Classe » : la classe d'arrivée (ex. 1re secondaire) ;\n"
+                "• décocher « Monte » : il redouble ;\n"
+                "• décocher « Passe » : il quitte l'école.",
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text("Fermer")),
+            ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text("Voir ces élèves")),
+          ],
+        ),
+      );
+      if (voir == true && mounted) {
+        setState(() => seulementAVerifier = true);
+      }
+      return;
+    }
+
+    final eleves = widget.fraisScolaires.currentData.eleves;
+    final nbPassent =
+        eleves.where((e) => passToNextYear[e.id] ?? true).length;
+    final nbQuittent = eleves.length - nbPassent;
+
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("Confirmer la passation"),
         content: Text(
-          "Les élèves cochés \"Passe\" vont être copiés dans l'année "
-              "\"$targetPromotionYear\", avec leur classe supérieure si "
-              "\"Monte\" est cochée. Cette action ne supprime ni ne modifie "
-              "rien dans l'année actuelle (${widget.fraisScolaires.currentYear}). "
+          "$nbPassent élève(s) cochés \"Passe\" vont être copiés dans "
+              "l'année \"$targetPromotionYear\" (classe supérieure si "
+              "\"Monte\" est cochée, classe choisie si vous l'avez choisie), "
+              "avec toute leur fiche mais sans les paiements de l'année "
+              "actuelle. $nbQuittent élève(s) ne passent pas.\n\n"
+              "Cette action ne supprime ni ne modifie rien dans l'année "
+              "actuelle (${widget.fraisScolaires.currentYear}). "
               "Voulez-vous continuer ?",
         ),
         actions: [
@@ -1628,12 +1855,23 @@ class _StudentListScreenState extends State<StudentListScreen> {
     );
     if (confirm != true) return;
 
-    final result = await widget.fraisScolaires.promoteStudents(
-      studentsToProcess: widget.fraisScolaires.currentData.eleves,
-      passToNextYear: passToNextYear,
-      monterClasse: monterClasse,
-      targetYear: targetPromotionYear!,
-    );
+    final Map<String, int> result;
+    try {
+      result = await widget.fraisScolaires.promoteStudents(
+        studentsToProcess: widget.fraisScolaires.currentData.eleves,
+        passToNextYear: passToNextYear,
+        monterClasse: monterClasse,
+        targetYear: targetPromotionYear!,
+        classeChoisie: Map<String, ClasseCible>.from(classeChoisie),
+      );
+    } catch (err) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text("Passation impossible : $err")),
+        );
+      }
+      return;
+    }
 
     if (mounted) {
       final year = targetPromotionYear;
@@ -1642,16 +1880,22 @@ class _StudentListScreenState extends State<StudentListScreen> {
         targetPromotionYear = null;
         passToNextYear.clear();
         monterClasse.clear();
+        classeChoisie.clear();
+        seulementAVerifier = false;
       });
+      final nbChoisis = result['choisis'] ?? 0;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             "✅ ${result['promoted']} élève(s) envoyé(s) vers \"$year\" "
-                "(${result['redoublants']} sans changement de classe), "
-                "${result['abandoned']} non transféré(s) (abandons). "
-                "Pensez à sauvegarder sur le serveur dans Paramètres.",
+                "(${result['redoublants']} sans changement de classe"
+                "${nbChoisis > 0 ? ", $nbChoisis dans une classe choisie" : ""}), "
+                "${result['abandoned']} non transféré(s) (abandons).\n"
+                "Ensuite : Paramètres → Année Scolaire → choisir \"$year\", puis "
+                "sauvegarder sur le serveur. Les parents verront alors la "
+                "nouvelle classe.",
           ),
-          duration: const Duration(seconds: 6),
+          duration: const Duration(seconds: 8),
         ),
       );
     }

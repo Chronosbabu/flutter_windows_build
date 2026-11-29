@@ -95,6 +95,14 @@ class AutreFraisStatut {
   });
 }
 
+/// Classe d'arrivée choisie à la main pour un élève lors de la passation
+/// vers la nouvelle année (ex. 6e primaire → 1re secondaire).
+class ClasseCible {
+  final String classe;
+  final String section;
+  const ClasseCible({required this.classe, required this.section});
+}
+
 class FraisScolaires {
   SchoolConfig config;
   SchoolYearData currentData = SchoolYearData(eleves: []);
@@ -839,20 +847,97 @@ class FraisScolaires {
     return buildFullClasseName(nextNumero, subClasse);
   }
 
+  /// true si la classe complète (« 6 » ou « 6 A ») existe dans la section,
+  /// d'après les classes et sous-classes configurées.
+  bool classeExisteDansSection(String section, String classeComplete) {
+    final numero = classeNumeroFromFullClasse(classeComplete);
+    if (!getClassesForSection(section).contains(numero)) return false;
+    final sub  = subClasseFromFullClasse(classeComplete);
+    final subs = getSubClassesFor(section, numero);
+    if (subs.isEmpty) return sub == null;
+    return sub != null && subs.contains(sub);
+  }
+
+  /// Passation : null si la classe supérieure proposée automatiquement est
+  /// sûre ; sinon la raison pour laquelle l'école doit décider elle-même
+  /// (choisir la classe d'arrivée, faire redoubler ou retirer l'élève).
+  String? avertissementPromotion(Eleve eleve) {
+    final numero = classeNumeroFromFullClasse(eleve.classe);
+    if (!getClassesForSection(eleve.section).contains(numero)) {
+      return "Classe « ${eleve.classe} » introuvable dans la section "
+          "${eleve.section} : choisissez la classe d'arrivée.";
+    }
+    if (getNextClasseNumero(eleve.section, numero) == null) {
+      return "Dernière classe de la section ${eleve.section} : choisissez "
+          "la classe d'arrivée, ou décochez « Passe » s'il quitte l'école.";
+    }
+    final proposee = computePromotedClasse(eleve);
+    if (!classeExisteDansSection(eleve.section, proposee)) {
+      return "La classe « $proposee » n'existe pas dans les Paramètres : "
+          "choisissez la classe d'arrivée.";
+    }
+    return null;
+  }
+
+  /// Copie d'un élève de l'année [targetYear] — passation vers la nouvelle
+  /// année. Reprend toute sa fiche (identité, parents, adresse, date de
+  /// naissance, photo, champs personnalisés, montant mensuel personnalisé)
+  /// mais PAS ses paiements, ses reçus, ses montants par mois de l'ancienne
+  /// année ni le mois débloqué : il commence la nouvelle année à zéro.
+  Eleve _copiePourNouvelleAnnee(Eleve eleve,
+      {required String classe, required String section}) {
+    return Eleve(
+      id:            eleve.id,
+      nom:           eleve.nom,
+      postNom:       eleve.postNom,
+      prenom:        eleve.prenom,
+      classe:        classe,
+      section:       section,
+      pereNom:       eleve.pereNom,
+      mereNom:       eleve.mereNom,
+      adresse:       eleve.adresse,
+      dateNaissance: eleve.dateNaissance,
+      photoBase64:   eleve.photoBase64,
+      customFields:  Map<String, String>.from(eleve.customFields),
+      montantMensuelPersonnalise: eleve.montantMensuelPersonnalise,
+    );
+  }
+
+  /// Passation vers la nouvelle année. Rien n'est fait automatiquement :
+  /// pour chaque élève, l'école a décidé
+  ///  • [passToNextYear] false → il ne passe pas (abandon / départ) ;
+  ///  • [classeChoisie]        → il va dans la classe choisie à la main
+  ///                             (peut changer de section) ;
+  ///  • [monterClasse] true    → classe supérieure de sa section ;
+  ///  • [monterClasse] false   → il redouble (même classe).
+  /// L'année actuelle n'est jamais modifiée.
   Future<Map<String, int>> promoteStudents({
     required List<Eleve> studentsToProcess,
     required Map<String, bool> passToNextYear,
     required Map<String, bool> monterClasse,
     required String targetYear,
+    Map<String, ClasseCible> classeChoisie = const {},
   }) async {
+    final cible = targetYear.trim();
+    if (cible.isEmpty) {
+      throw ArgumentError("L'année de destination est vide.");
+    }
+    if (cible == currentYear) {
+      // Sinon les élèves « monteraient » sur place, avec les paiements
+      // déjà faits dans l'année en cours.
+      throw StateError(
+          "L'année de destination doit être différente de l'année actuelle.");
+    }
+
     int promoted    = 0;
     int abandoned   = 0;
     int redoublants = 0;
+    int choisis     = 0;
 
-    if (!history.containsKey(targetYear)) {
-      history[targetYear] = SchoolYearData(eleves: []);
+    if (!history.containsKey(cible)) {
+      history[cible] = SchoolYearData(eleves: []);
     }
-    final targetData  = history[targetYear]!;
+    final targetData  = history[cible]!;
     final existingIds = targetData.eleves.map((e) => e.id).toSet();
 
     for (var eleve in studentsToProcess) {
@@ -861,9 +946,17 @@ class FraisScolaires {
         abandoned++;
         continue;
       }
-      final shouldMonter = monterClasse[eleve.id] ?? true;
       String newClasse;
-      if (shouldMonter) {
+      String newSection = eleve.section;
+      final choix = classeChoisie[eleve.id];
+      if (choix != null) {
+        newClasse  = choix.classe;
+        newSection = choix.section;
+        choisis++;
+        if (newClasse == eleve.classe && newSection == eleve.section) {
+          redoublants++;
+        }
+      } else if (monterClasse[eleve.id] ?? true) {
         final promotedClasse = computePromotedClasse(eleve);
         if (promotedClasse == eleve.classe) redoublants++;
         newClasse = promotedClasse;
@@ -873,21 +966,31 @@ class FraisScolaires {
       }
 
       if (existingIds.contains(eleve.id)) {
+        // Déjà dans la nouvelle année (passation refaite) : on met à jour
+        // sa classe ; sa fiche n'est complétée que là où elle est vide
+        // (on n'écrase jamais ce qui a été modifié dans la nouvelle année).
         final existing =
         targetData.eleves.firstWhere((e) => e.id == eleve.id);
         existing.classe  = newClasse;
-        existing.section = eleve.section;
+        existing.section = newSection;
         existing.montantMensuelPersonnalise = eleve.montantMensuelPersonnalise;
+        if (existing.pereNom.trim().isEmpty) existing.pereNom = eleve.pereNom;
+        if (existing.mereNom.trim().isEmpty) existing.mereNom = eleve.mereNom;
+        if (existing.adresse.trim().isEmpty) existing.adresse = eleve.adresse;
+        if (existing.dateNaissance.trim().isEmpty) {
+          existing.dateNaissance = eleve.dateNaissance;
+        }
+        if ((existing.photoBase64 ?? '').isEmpty) {
+          existing.photoBase64 = eleve.photoBase64;
+        }
+        eleve.customFields.forEach((k, v) {
+          if ((existing.customFields[k] ?? '').trim().isEmpty) {
+            existing.customFields[k] = v;
+          }
+        });
       } else {
-        targetData.eleves.add(Eleve(
-          id:      eleve.id,
-          nom:     eleve.nom,
-          postNom: eleve.postNom,
-          prenom:  eleve.prenom,
-          classe:  newClasse,
-          section: eleve.section,
-          montantMensuelPersonnalise: eleve.montantMensuelPersonnalise,
-        ));
+        targetData.eleves.add(_copiePourNouvelleAnnee(eleve,
+            classe: newClasse, section: newSection));
         existingIds.add(eleve.id);
       }
       promoted++;
@@ -898,6 +1001,7 @@ class FraisScolaires {
       'promoted':    promoted,
       'abandoned':   abandoned,
       'redoublants': redoublants,
+      'choisis':     choisis,
     };
   }
 
@@ -3884,6 +3988,110 @@ class FraisScolaires {
     dateSuppressionEleves[eleve.id] = DateTime.now().toIso8601String();
     motifSuppressionEleves[eleve.id] = motif;
     await saveData();
+  }
+
+  // ⚡ DOUBLONS — fusionne [retirer] dans [garder] (élèves de l'année en
+  // cours) : les paiements de [retirer] passent à [garder] (sans doublon de
+  // transaction), ses paiements « autres frais » et reçus en attente aussi ;
+  // [retirer] est ensuite archivé (sans ses paiements, pour ne rien compter
+  // deux fois). Si [reprendreInfosDeRetire], le nom, la classe et les autres
+  // informations de [retirer] remplacent ceux de [garder] (l'ID de [garder]
+  // est conservé). Renvoie un message d'erreur, ou null si tout est fait.
+  Future<String?> fusionnerElevesEnDouble({
+    required Eleve garder,
+    required Eleve retirer,
+    bool reprendreInfosDeRetire = false,
+  }) async {
+    if (garder.id == retirer.id || identical(garder, retirer)) {
+      return "Les deux fiches sont identiques.";
+    }
+    if (!currentData.eleves.contains(garder) ||
+        !currentData.eleves.contains(retirer)) {
+      return "Une des deux fiches n'est plus dans la liste de cette année.";
+    }
+    final double payeSansTransaction = retirer.transactions.isEmpty
+        ? retirer.paid.values.fold(0.0, (s, v) => s + v)
+        : 0.0;
+    if (payeSansTransaction > 0) {
+      return "La fiche ${retirer.id} a des paiements anciens sans détail "
+          "(sans transaction) : fusion automatique impossible. Reportez ces "
+          "paiements à la main sur l'autre fiche, puis supprimez-la.";
+    }
+
+    if (reprendreInfosDeRetire) {
+      garder
+        ..nom = retirer.nom
+        ..postNom = retirer.postNom
+        ..prenom = retirer.prenom
+        ..classe = retirer.classe
+        ..section = retirer.section;
+    }
+    // Infos vides de [garder] complétées par celles de [retirer].
+    if (garder.pereNom.trim().isEmpty) garder.pereNom = retirer.pereNom;
+    if (garder.mereNom.trim().isEmpty) garder.mereNom = retirer.mereNom;
+    if (garder.adresse.trim().isEmpty) garder.adresse = retirer.adresse;
+    if (garder.dateNaissance.trim().isEmpty) {
+      garder.dateNaissance = retirer.dateNaissance;
+    }
+    if ((garder.photoBase64 ?? '').isEmpty) {
+      garder.photoBase64 = retirer.photoBase64;
+    }
+    retirer.customFields.forEach((k, v) {
+      if ((garder.customFields[k] ?? '').trim().isEmpty) {
+        garder.customFields[k] = v;
+      }
+    });
+    garder.montantMensuelPersonnalise ??= retirer.montantMensuelPersonnalise;
+    retirer.exceptionsMoisPersonnalisees.forEach((m, v) {
+      garder.exceptionsMoisPersonnalisees.putIfAbsent(m, () => v);
+    });
+    garder.moisDebloque ??= retirer.moisDebloque;
+
+    // Paiements : on ajoute ceux de [retirer] qui ne sont pas déjà là.
+    final idsTx = garder.transactions
+        .map((t) => t['id']?.toString().trim() ?? '')
+        .where((i) => i.isNotEmpty)
+        .toSet();
+    bool txAjoutee = false;
+    for (final t in retirer.transactions) {
+      final id = t['id']?.toString().trim() ?? '';
+      if (id.isNotEmpty && idsTx.contains(id)) continue;
+      garder.transactions.add(Map<String, dynamic>.from(t));
+      if (id.isNotEmpty) idsTx.add(id);
+      txAjoutee = true;
+    }
+    if (txAjoutee) {
+      garder.transactions.sort((a, b) => (a['date'] ?? '')
+          .toString()
+          .compareTo((b['date'] ?? '').toString()));
+      recalculerRepartitionMoisPourEleve(garder);
+    }
+
+    for (final liste in autresFraisPaiementsByYear.values) {
+      for (final p in liste) {
+        if (p.eleveId == retirer.id) p.eleveId = garder.id;
+      }
+    }
+    for (var i = 0; i < receiptQueue.length; i++) {
+      final r = receiptQueue[i];
+      if (r['eleveId'] == retirer.id) {
+        receiptQueue[i] = {...r, 'eleveId': garder.id};
+      }
+    }
+
+    // Archive de la fiche retirée, sans ses paiements (ils sont passés à
+    // l'autre fiche).
+    final archive = Eleve.fromJson(retirer.toJson())
+      ..transactions = []
+      ..paid = {};
+    currentData.eleves.remove(retirer);
+    elevesSupprimesData.eleves.removeWhere((e) => e.id == retirer.id);
+    elevesSupprimesData.eleves.add(archive);
+    dateSuppressionEleves[retirer.id] = DateTime.now().toIso8601String();
+    motifSuppressionEleves[retirer.id] =
+        'Doublon fusionné dans ${garder.id}';
+    await saveData();
+    return null;
   }
 
   Future<void> supprimerDefinitivementEleveArchive(String eleveId) async {
