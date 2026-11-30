@@ -1485,6 +1485,7 @@ extension FraisScolairesServices on FraisScolaires {
     autresFraisPaiementsByYear = {};
     paiementsAutresFraisAnnules = {};
     autresFraisSupprimesIds = {};
+    depensesSupprimees = [];
     autresFraisAdministrations = [];
     adminAuditLog = [];
     signataires = [];
@@ -1581,6 +1582,13 @@ extension FraisScolairesServices on FraisScolaires {
           (data['paiementsAutresFraisAnnules'] as List<dynamic>)
               .map((e) => e.toString())
               .toSet();
+    }
+    // ⚡ Absent des anciennes sauvegardes : la liste reste vide.
+    if (data['depensesSupprimees'] is List) {
+      depensesSupprimees = [
+        for (final e in data['depensesSupprimees'] as List)
+          if (e is Map) DepenseSupprimee.fromJson(e.cast<String, dynamic>()),
+      ];
     }
     if (data['autresFraisSupprimesIds'] != null) {
       autresFraisSupprimesIds =
@@ -1807,6 +1815,8 @@ extension FraisScolairesServices on FraisScolaires {
       ),
       'paiementsAutresFraisAnnules': paiementsAutresFraisAnnules.toList(),
       'autresFraisSupprimesIds': autresFraisSupprimesIds.toList(),
+      'depensesSupprimees':
+      depensesSupprimees.map((x) => x.toJson()).toList(),
       'autresFraisAdministrations':
       autresFraisAdministrations.map((a) => a.toJson()).toList(),
       'adminAuditLog': adminAuditLog.map((a) => a.toJson()).toList(),
@@ -2322,6 +2332,8 @@ extension FraisScolairesServices on FraisScolaires {
         ),
         'paiementsAutresFraisAnnules': paiementsAutresFraisAnnules.toList(),
         'autresFraisSupprimesIds': autresFraisSupprimesIds.toList(),
+        'depensesSupprimees':
+        depensesSupprimees.map((x) => x.toJson()).toList(),
         'autresFraisAdministrations':
         autresFraisAdministrations.map((a) => a.toJson()).toList(),
         'adminAuditLog': adminAuditLog.map((a) => a.toJson()).toList(),
@@ -3379,6 +3391,26 @@ extension FraisScolairesServices on FraisScolaires {
         } else {
           depensesByYear[year] = serverList;
         }
+      }
+    }
+
+    // ⚡ Dépenses supprimées : union (par id) de celles de cet ordinateur et
+    // de celles du serveur. Une dépense supprimée sur un ordinateur reste
+    // supprimée partout et ne réapparaît jamais (même après « Tout effacer »).
+    if (serverData['depensesSupprimees'] is List) {
+      final connus = idsDepensesSupprimees;
+      for (final e in serverData['depensesSupprimees'] as List) {
+        if (e is! Map) continue;
+        final x = DepenseSupprimee.fromJson(e.cast<String, dynamic>());
+        if (x.depense.id.isEmpty || connus.contains(x.depense.id)) continue;
+        depensesSupprimees.add(x);
+        connus.add(x.depense.id);
+      }
+    }
+    final idsSupprimes = idsDepensesSupprimees;
+    if (idsSupprimes.isNotEmpty) {
+      for (final liste in depensesByYear.values) {
+        liste.removeWhere((d) => idsSupprimes.contains(d.id));
       }
     }
 

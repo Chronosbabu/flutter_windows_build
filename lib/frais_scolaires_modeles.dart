@@ -39,6 +39,48 @@ String formatMontant(double v) {
   return '${neg ? '-' : ''}$buf';
 }
 
+/// ⚡ Dépense supprimée de l'historique : conservée UNIQUEMENT pour la
+/// consultation (« Dépenses supprimées »). Elle ne compte plus nulle part :
+/// ni dans les soldes, ni dans la caisse, ni dans les rapports.
+class DepenseSupprimee {
+  final Depense depense;
+  final String annee;
+  final DateTime supprimeeLe;
+  final String supprimeePar;
+
+  DepenseSupprimee({
+    required this.depense,
+    required this.annee,
+    required this.supprimeeLe,
+    this.supprimeePar = '',
+  });
+
+  factory DepenseSupprimee.fromJson(Map<String, dynamic> json) {
+    return DepenseSupprimee(
+      depense: Depense.fromJson(
+          (json['depense'] as Map?)?.cast<String, dynamic>() ?? {}),
+      annee: json['annee'] as String? ?? '',
+      supprimeeLe: DateTime.tryParse(json['supprimeeLe'] as String? ?? '') ??
+          DateTime.now(),
+      supprimeePar: json['supprimeePar'] as String? ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'depense': depense.toJson(),
+    'annee': annee,
+    'supprimeeLe': supprimeeLe.toIso8601String(),
+    'supprimeePar': supprimeePar,
+  };
+
+  String get supprimeeLeFormatee {
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${two(supprimeeLe.day)}/${two(supprimeeLe.month)}/'
+        '${supprimeeLe.year} à ${two(supprimeeLe.hour)}:'
+        '${two(supprimeeLe.minute)}';
+  }
+}
+
 class Depense {
   String id;
   String motif;

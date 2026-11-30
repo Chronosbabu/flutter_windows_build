@@ -647,7 +647,9 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
           "${depense.motif}\n"
               "${formatMontant(depense.montant)} FC — ${depense.dateFormatee}\n"
               "Type : ${depense.porteeLabel} | ${depense.sectionsLabel}\n"
-              "Rubrique : ${depense.rubriqueAffichee}",
+              "Rubrique : ${depense.rubriqueAffichee}\n\n"
+              "Elle ne comptera plus dans les soldes ni dans les rapports. "
+              "Elle restera visible dans « Dépenses supprimées ».",
         ),
         actions: [
           TextButton(
@@ -866,6 +868,143 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     return true;
   }
 
+  // ⚡ Liste des dépenses supprimées de l'historique (consultation seulement :
+  // elles ne comptent plus dans les soldes, la caisse ni les rapports).
+  void _openDepensesSupprimeesDialog() {
+    String? annee = fraisScolaires.currentYear;
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            final toutes = fraisScolaires.getDepensesSupprimees();
+            final annees = toutes.map((x) => x.annee).toSet().toList()..sort();
+            if (!annees.contains(fraisScolaires.currentYear)) {
+              annees.add(fraisScolaires.currentYear);
+            }
+            final liste = annee == null
+                ? toutes
+                : toutes.where((x) => x.annee == annee).toList();
+            final total =
+            liste.fold(0.0, (sum, x) => sum + x.depense.montant);
+
+            return AlertDialog(
+              title: const Row(
+                children: [
+                  Icon(Icons.restore_from_trash, color: Colors.brown),
+                  SizedBox(width: 8),
+                  Expanded(child: Text("Dépenses supprimées")),
+                ],
+              ),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      "Ces dépenses ont été supprimées de l'historique. "
+                          "Elles ne comptent plus dans les soldes, la caisse "
+                          "ni les rapports : elles sont affichées seulement "
+                          "pour information.",
+                      style: TextStyle(fontSize: 12, color: Colors.black54),
+                    ),
+                    const SizedBox(height: 8),
+                    DropdownButtonFormField<String?>(
+                      initialValue: annee,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: "Année scolaire",
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text("Toutes les années"),
+                        ),
+                        ...annees.map((a) => DropdownMenuItem<String?>(
+                            value: a, child: Text(a))),
+                      ],
+                      onChanged: (v) => setDialogState(() => annee = v),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: Text(
+                        "${liste.length} dépense(s) — "
+                            "${formatMontant(total)} FC",
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    const Divider(height: 10),
+                    Flexible(
+                      child: liste.isEmpty
+                          ? const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Text(
+                          "Aucune dépense supprimée.",
+                          textAlign: TextAlign.center,
+                        ),
+                      )
+                          : ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: liste.length,
+                        separatorBuilder: (_, _) =>
+                        const Divider(height: 1),
+                        itemBuilder: (context, index) {
+                          final x = liste[index];
+                          final d = x.depense;
+                          final mois = d.moisImputation != null &&
+                              d.moisImputation!.trim().isNotEmpty
+                              ? ' — Imputée à : ${d.moisImputation}'
+                              : '';
+                          return ListTile(
+                            dense: true,
+                            isThreeLine: true,
+                            leading: const Icon(Icons.delete_outline,
+                                color: Colors.brown),
+                            title: Text(
+                              d.motif,
+                              style: const TextStyle(
+                                  decoration: TextDecoration.lineThrough),
+                            ),
+                            subtitle: Text(
+                              "${d.porteeLabel} — ${d.sectionsLabel}\n"
+                                  "Rubrique : ${d.rubriqueAffichee}\n"
+                                  "Dépense du ${d.dateFormatee}$mois\n"
+                                  "Supprimée le ${x.supprimeeLeFormatee}"
+                                  "${x.supprimeePar.isNotEmpty ? ' (${x.supprimeePar})' : ''}"
+                                  "${annee == null ? ' — ${x.annee}' : ''}",
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                            trailing: Text(
+                              "${formatMontant(d.montant)} FC",
+                              style: const TextStyle(
+                                  color: Colors.brown,
+                                  fontWeight: FontWeight.bold),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text("Fermer"),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _openHistoriqueDialog() {
     String filtre = 'all';
     showDialog(
@@ -1028,6 +1167,16 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                 ),
               ),
               actions: [
+                TextButton.icon(
+                  icon: const Icon(Icons.restore_from_trash,
+                      color: Colors.brown),
+                  label: Text(
+                    "Dépenses supprimées "
+                        "(${fraisScolaires.getDepensesSupprimees().length})",
+                    style: const TextStyle(color: Colors.brown),
+                  ),
+                  onPressed: _openDepensesSupprimeesDialog,
+                ),
                 if (toutes.isNotEmpty)
                   TextButton.icon(
                     icon: const Icon(Icons.delete_forever, color: Colors.red),

@@ -113,6 +113,9 @@ class FraisScolaires {
   String? lastSelectedSectionFilter;
   String? schoolCode;
   Map<String, List<Depense>> depensesByYear = {};
+  // ⚡ Dépenses supprimées de l'historique (toutes années), gardées pour la
+  // consultation seulement. Synchronisées avec le serveur comme le reste.
+  List<DepenseSupprimee> depensesSupprimees = [];
   // ⚡ NOUVEAU — entrées d'argent (apports de caisse), stockées par année
   // scolaire comme les dépenses.
   Map<String, List<Entree>> entreesByYear = {};
@@ -1878,9 +1881,46 @@ class FraisScolaires {
     );
   }
 
+  String get _libelleSuppression => 'Ordinateur $codeAppareil';
+
+  void _archiverDepenseSupprimee(Depense d, String annee, DateTime quand) {
+    if (d.id.isNotEmpty &&
+        depensesSupprimees.any((x) => x.depense.id == d.id)) {
+      return;
+    }
+    depensesSupprimees.add(DepenseSupprimee(
+      depense: d,
+      annee: annee,
+      supprimeeLe: quand,
+      supprimeePar: _libelleSuppression,
+    ));
+  }
+
+  /// Identifiants des dépenses supprimées : elles ne doivent jamais
+  /// réapparaître (synchronisation, récupération).
+  Set<String> get idsDepensesSupprimees => {
+    for (final x in depensesSupprimees)
+      if (x.depense.id.isNotEmpty) x.depense.id,
+  };
+
+  /// Dépenses supprimées, les plus récemment supprimées en premier.
+  List<DepenseSupprimee> getDepensesSupprimees({String? annee}) {
+    final list = depensesSupprimees
+        .where((x) => annee == null || x.annee == annee)
+        .toList()
+      ..sort((a, b) => b.supprimeeLe.compareTo(a.supprimeeLe));
+    return list;
+  }
+
   Future<void> deleteDepense(String id, [String? year]) async {
     final y = year ?? currentYear;
-    depensesByYear[y]?.removeWhere((d) => d.id == id);
+    final list = depensesByYear[y];
+    if (list == null) return;
+    final now = DateTime.now();
+    for (final d in list.where((d) => d.id == id)) {
+      _archiverDepenseSupprimee(d, y, now);
+    }
+    list.removeWhere((d) => d.id == id);
     await saveData();
   }
 
@@ -1946,6 +1986,10 @@ class FraisScolaires {
 
   Future<void> clearDepensesForYear([String? year]) async {
     final y = year ?? currentYear;
+    final now = DateTime.now();
+    for (final d in depensesByYear[y] ?? const <Depense>[]) {
+      _archiverDepenseSupprimee(d, y, now);
+    }
     depensesByYear[y] = [];
     await saveData();
   }
