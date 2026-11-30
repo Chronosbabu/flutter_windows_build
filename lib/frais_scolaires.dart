@@ -1921,6 +1921,29 @@ class FraisScolaires {
     await saveData();
   }
 
+  /// ⚡ Modifie une dépense déjà enregistrée : motif, montant et mois
+  /// d'imputation ([moisImputation] null = selon la date de la dépense).
+  Future<void> updateDepense(
+      String id, {
+        required String motif,
+        required double montant,
+        String? moisImputation,
+        String? year,
+      }) async {
+    final y = year ?? currentYear;
+    final list = depensesByYear[y];
+    if (list == null) return;
+    for (final d in list) {
+      if (d.id == id) {
+        d.motif = motif.trim();
+        d.montant = montant;
+        d.moisImputation = moisImputation;
+        break;
+      }
+    }
+    await saveData();
+  }
+
   Future<void> clearDepensesForYear([String? year]) async {
     final y = year ?? currentYear;
     depensesByYear[y] = [];

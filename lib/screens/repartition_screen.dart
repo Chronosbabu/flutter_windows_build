@@ -692,44 +692,87 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     return true;
   }
 
-  // ⚡ NOUVEAU — modifier le mois scolaire d'imputation d'une dépense déjà
-  // enregistrée (rapport mensuel, statistiques).
-  Future<bool> _editDepenseMois(Depense depense) async {
-    String? moisChoisi = depense.moisImputation;
+  // ⚡ Modifier une dépense déjà enregistrée : montant, motif et mois
+  // scolaire d'imputation (rapport mensuel, statistiques).
+  Future<bool> _editDepense(Depense depense) async {
+    final motifController = TextEditingController(text: depense.motif);
+    final montantController = TextEditingController(
+      text: depense.montant == depense.montant.roundToDouble()
+          ? depense.montant.toInt().toString()
+          : depense.montant.toString(),
+    );
+    String? moisChoisi = (depense.moisImputation != null &&
+        fraisScolaires.months.contains(depense.moisImputation))
+        ? depense.moisImputation
+        : null;
+    String? erreur;
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text("Mois d'imputation"),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          title: const Row(
             children: [
-              const Text(
-                "Mois scolaire dans lequel cette dépense doit apparaître "
-                    "dans les rapports mensuels. Choisissez \"Selon la date\" "
-                    "pour revenir au comportement par défaut.",
-                style: TextStyle(fontSize: 12),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String?>(
-                value: moisChoisi,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: "Mois d'imputation",
-                  border: OutlineInputBorder(),
-                ),
-                items: [
-                  const DropdownMenuItem<String?>(
-                    value: null,
-                    child: Text("Selon la date de la dépense"),
-                  ),
-                  ...fraisScolaires.months.map((m) =>
-                      DropdownMenuItem<String?>(value: m, child: Text(m))),
-                ],
-                onChanged: (v) => setDialogState(() => moisChoisi = v),
-              ),
+              Icon(Icons.edit, color: Colors.indigo),
+              SizedBox(width: 8),
+              Expanded(child: Text("Modifier la dépense")),
             ],
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  "${depense.porteeLabel} — ${depense.sectionsLabel}\n"
+                      "Rubrique : ${depense.rubriqueAffichee}\n"
+                      "Date : ${depense.dateFormatee}",
+                  style: const TextStyle(fontSize: 12, color: Colors.black54),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: motifController,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: "Motif",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: montantController,
+                  keyboardType:
+                  const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: "Montant (FC)",
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String?>(
+                  value: moisChoisi,
+                  isExpanded: true,
+                  decoration: const InputDecoration(
+                    labelText: "Mois d'imputation",
+                    border: OutlineInputBorder(),
+                  ),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text("Selon la date de la dépense"),
+                    ),
+                    ...fraisScolaires.months.map((m) =>
+                        DropdownMenuItem<String?>(value: m, child: Text(m))),
+                  ],
+                  onChanged: (v) => setDialogState(() => moisChoisi = v),
+                ),
+                if (erreur != null) ...[
+                  const SizedBox(height: 8),
+                  Text(erreur!,
+                      style: const TextStyle(color: Colors.red, fontSize: 12)),
+                ],
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -737,16 +780,52 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
               child: const Text("Annuler"),
             ),
             ElevatedButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text("Valider"),
+              onPressed: () {
+                final motif = motifController.text.trim();
+                final montant = double.tryParse(
+                    montantController.text.trim().replaceAll(' ', '')
+                        .replaceAll(',', '.'));
+                if (motif.isEmpty) {
+                  setDialogState(() => erreur = "Veuillez indiquer un motif.");
+                  return;
+                }
+                if (montant == null || montant <= 0) {
+                  setDialogState(() => erreur = "Montant invalide.");
+                  return;
+                }
+                Navigator.pop(ctx, true);
+              },
+              child: const Text("Enregistrer"),
             ),
           ],
         ),
       ),
     );
-    if (confirmed != true) return false;
+
+    final String motif = motifController.text.trim();
+    final double? montant = double.tryParse(montantController.text
+        .trim()
+        .replaceAll(' ', '')
+        .replaceAll(',', '.'));
+    motifController.dispose();
+    montantController.dispose();
+
+    if (confirmed != true || montant == null) return false;
     if (!await _verifyBackupPassword()) return false;
-    await fraisScolaires.updateDepenseMoisImputation(depense.id, moisChoisi);
+    await fraisScolaires.updateDepense(
+      depense.id,
+      motif: motif,
+      montant: montant,
+      moisImputation: moisChoisi,
+    );
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text("✅ Dépense modifiée."),
+          backgroundColor: Colors.green,
+        ),
+      );
+    }
     return true;
   }
 
@@ -907,8 +986,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                                     ),
                                     InkWell(
                                       onTap: () async {
-                                        final edited =
-                                        await _editDepenseMois(d);
+                                        final edited = await _editDepense(d);
                                         if (edited) {
                                           setDialogState(() {});
                                         }
@@ -916,8 +994,12 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                                       child: const Padding(
                                         padding:
                                         EdgeInsets.only(top: 4, right: 10),
-                                        child: Icon(Icons.event_note,
-                                            size: 18, color: Colors.teal),
+                                        child: Tooltip(
+                                          message:
+                                          "Modifier (montant, motif, mois)",
+                                          child: Icon(Icons.edit,
+                                              size: 18, color: Colors.teal),
+                                        ),
                                       ),
                                     ),
                                     InkWell(
@@ -982,7 +1064,6 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
         text: fraisScolaires.lastReportCity ?? 'Lubumbashi');
     bool generating = false;
     bool inclureEffectifPayes = true;
-    bool inclureListePayes = false;
 
     await showDialog(
       context: context,
@@ -1099,24 +1180,12 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                         value: inclureEffectifPayes,
                         onChanged: (v) => setDialogState(
                                 () => inclureEffectifPayes = v ?? false),
-                        title: const Text(
-                            "Effectif par section et par classe"),
+                        title: const Text("Effectif par section"),
                         subtitle: const Text(
-                            "Combien d'élèves ont payé, en ordre et "
-                                "rien payé, sur la période choisie."),
-                      ),
-                      CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        dense: true,
-                        controlAffinity: ListTileControlAffinity.leading,
-                        value: inclureListePayes,
-                        onChanged: (v) => setDialogState(
-                                () => inclureListePayes = v ?? false),
-                        title: const Text(
-                            "Liste nominative des élèves ayant payé"),
-                        subtitle: const Text(
-                            "Nom de chaque élève, classe par classe "
-                                "(rapport plus long)."),
+                            "Nombre d'élèves ayant déjà payé, section par "
+                                "section, sur la période choisie (sans "
+                                "les élèves en exception qui ne paient "
+                                "rien)."),
                       ),
                     ],
                   ),
@@ -1166,7 +1235,6 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       sectionFilter: sectionChoisie,
                       city: city.isEmpty ? null : city,
                       inclureEffectifPayes: inclureEffectifPayes,
-                      inclureListePayes: inclureListePayes,
                     );
 
                     if (!dialogContext.mounted) return;

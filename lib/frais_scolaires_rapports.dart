@@ -489,7 +489,6 @@ extension FraisScolairesRapports on FraisScolaires {
     String? sectionFilter,
     String? city,
     bool inclureEffectifPayes = true,
-    bool inclureListePayes = false,
   }) async {
     await rapportPersonnalise.charger();
 
@@ -537,15 +536,13 @@ extension FraisScolairesRapports on FraisScolaires {
                 : 'Année scolaire $currentYear',
           ),
           ..._buildDepensesPeriodeSection(stats, sectionFilter: sectionFilter),
-          if (inclureEffectifPayes || inclureListePayes)
+          if (inclureEffectifPayes)
             ..._buildElevesAyantPayeSection(
               period: moisSel != null
                   ? 'month'
                   : (period == 'today' ? 'today' : 'year'),
               mois: moisSel,
               sectionFilter: sectionFilter,
-              avecEffectif: inclureEffectifPayes,
-              avecListe: inclureListePayes,
             ),
           ..._buildSignatureSection(city),
         ],
@@ -556,18 +553,15 @@ extension FraisScolairesRapports on FraisScolaires {
   }
 
   // ==========================================================================
-  // ⚡ NOUVEAU — ÉLÈVES AYANT PAYÉ (rapport des dépenses)
+  // ⚡ ÉLÈVES AYANT PAYÉ (rapport des dépenses) — EFFECTIFS PAR SECTION
   // --------------------------------------------------------------------------
-  // Permet au lecteur du rapport de voir combien d'élèves ont payé sur la
-  // période, pour toute l'école (ou la section choisie), par section et par
-  // classe, et en option la liste nominative.
-  //   - « Ont payé »        : montant payé sur la période > 0
-  //                           (mois choisi / aujourd'hui / toute l'année) ;
-  //   - « En ordre »        : (rapport d'un mois) a payé la totalité du mois ;
-  //   - « N'ont rien payé » : effectif − ont payé.
-  // Les montants sont ceux du rapport (mêmes calculs que « Total collecté ») :
-  // élèves actifs dans le tableau, élèves retirés/archivés en note, de sorte
-  // que la somme des deux est égale au total collecté de la période.
+  // Le rapport des dépenses n'affiche PAS de liste d'élèves ni de détail par
+  // classe : uniquement, pour chaque section, le NOMBRE d'élèves qui ont déjà
+  // payé sur la période (mois choisi / aujourd'hui / toute l'année).
+  // Un élève est compté seulement s'il a réellement payé un montant > 0 :
+  // les élèves en exception qui ne paient rien (exonérés, 0 FC) ne sont donc
+  // jamais comptés. Les élèves actifs et retirés/archivés ayant payé sont
+  // comptés dans leur section.
   // ==========================================================================
 
   List<String> _sectionsDansLOrdre(Set<String> presentes) {
@@ -579,24 +573,10 @@ extension FraisScolairesRapports on FraisScolaires {
     return [...res, ...autres];
   }
 
-  List<String> _classesDansLOrdre(String section, Set<String> presentes) {
-    final res = <String>[
-      for (final c in getAllDisplayClassesForSection(section))
-        if (presentes.contains(c)) c,
-    ];
-    final autres = presentes.where((c) => !res.contains(c)).toList()..sort();
-    return [...res, ...autres];
-  }
-
-  String _nomCompletEleve(Eleve e) =>
-      "${e.nom} ${e.postNom} ${e.prenom}".replaceAll(RegExp(r'\s+'), ' ').trim();
-
   List<pw.Widget> _buildElevesAyantPayeSection({
     required String period,
     String? mois,
     String? sectionFilter,
-    bool avecEffectif = true,
-    bool avecListe = false,
   }) {
     final bool parMois = period == 'month' && mois != null;
     final now = DateTime.now();
@@ -608,106 +588,30 @@ extension FraisScolairesRapports on FraisScolaires {
         : "année scolaire $currentYear";
 
     bool concerne(Eleve e) => sectionFilter == null || e.section == sectionFilter;
-    double montant(Eleve e) => _montantEleve(e, period, mois);
-    bool aPaye(Eleve e) => montant(e) > 0.0001;
-    bool enOrdre(Eleve e) =>
-        parMois && aPaye(e) && isStudentEnOrdrePourMois(e, mois);
+    // Uniquement ceux qui ont réellement payé (montant > 0) : les élèves en
+    // exception qui ne paient rien ne sont jamais comptés.
+    bool aPaye(Eleve e) => _montantEleve(e, period, mois) > 0.0001;
 
-    // Regroupement des élèves actifs : section -> classe -> élèves
-    final Map<String, Map<String, List<Eleve>>> groupes = {};
-    for (final e in currentData.eleves.where(concerne)) {
-      groupes
-          .putIfAbsent(e.section, () => {})
-          .putIfAbsent(e.classe, () => [])
-          .add(e);
+    // Effectif des élèves ayant payé, par section (actifs + archivés).
+    final Map<String, int> payeursParSection = {};
+    for (final e in [
+      ...currentData.eleves,
+      ...elevesSupprimesData.eleves,
+    ]) {
+      if (!concerne(e) || !aPaye(e)) continue;
+      payeursParSection[e.section] = (payeursParSection[e.section] ?? 0) + 1;
     }
 
-    // Élèves retirés / archivés ayant payé sur la période
-    final archivesPayeurs =
-    elevesSupprimesData.eleves.where((e) => concerne(e) && aPaye(e)).toList();
-    final double montantArchives =
-    archivesPayeurs.fold(0.0, (s, e) => s + montant(e));
+    final sections = _sectionsDansLOrdre(payeursParSection.keys.toSet());
+    final int total =
+    payeursParSection.values.fold(0, (s, v) => s + v);
 
-    int totEff = 0, totPay = 0, totOrdre = 0;
-    double totMontant = 0;
-
-    final rows = <List<String>>[];
-    final sousTotaux = <List<String>>[];
-    String taux(int pay, int eff) =>
-        eff == 0 ? '-' : '${_pctLabel(pay * 100 / eff)} %';
-
-    final sections = _sectionsDansLOrdre(groupes.keys.toSet());
-    for (final sec in sections) {
-      final classes = groupes[sec]!;
-      int sEff = 0, sPay = 0, sOrdre = 0;
-      double sMontant = 0;
-      for (final cl in _classesDansLOrdre(sec, classes.keys.toSet())) {
-        final eleves = classes[cl]!;
-        final int eff = eleves.length;
-        final int pay = eleves.where(aPaye).length;
-        final int ordre = eleves.where(enOrdre).length;
-        final double mt = eleves.fold(0.0, (s, e) => s + montant(e));
-        sEff += eff;
-        sPay += pay;
-        sOrdre += ordre;
-        sMontant += mt;
-        rows.add([
-          sec,
-          cl,
-          '$eff',
-          '$pay',
-          if (parMois) '$ordre',
-          '${eff - pay}',
-          taux(pay, eff),
-          formatMontant(mt),
-        ]);
-      }
-      final ligneSousTotal = [
-        'Sous-total',
-        sec,
-        '$sEff',
-        '$sPay',
-        if (parMois) '$sOrdre',
-        '${sEff - sPay}',
-        taux(sPay, sEff),
-        formatMontant(sMontant),
-      ];
-      rows.add(ligneSousTotal);
-      sousTotaux.add(ligneSousTotal);
-      totEff += sEff;
-      totPay += sPay;
-      totOrdre += sOrdre;
-      totMontant += sMontant;
-    }
-
-    final String libelleTotal =
-    sectionFilter != null ? 'TOTAL SECTION' : 'TOTAL ÉCOLE';
-    rows.add([
-      libelleTotal,
-      '',
-      '$totEff',
-      '$totPay',
-      if (parMois) '$totOrdre',
-      '${totEff - totPay}',
-      taux(totPay, totEff),
-      formatMontant(totMontant),
-    ]);
-
-    final headers = <String>[
-      'Section',
-      'Classe',
-      'Effectif',
-      'Ont payé',
-      if (parMois) 'Dont en ordre',
-      "N'ont rien payé",
-      'Taux',
-      'Montant payé (FC)',
+    final rows = <List<String>>[
+      for (final sec in sections) [sec, '${payeursParSection[sec]}'],
+      [sectionFilter != null ? 'TOTAL SECTION' : 'TOTAL ÉCOLE', '$total'],
     ];
-    final flex = parMois
-        ? [1.6, 1.8, 0.9, 0.9, 1.0, 1.1, 0.8, 1.4]
-        : [1.7, 2.0, 0.9, 0.9, 1.1, 0.8, 1.5];
 
-    final widgets = <pw.Widget>[
+    return [
       pw.SizedBox(height: 16),
       pw.Container(
         width: double.infinity,
@@ -717,7 +621,7 @@ extension FraisScolairesRapports on FraisScolaires {
           borderRadius: pw.BorderRadius.all(pw.Radius.circular(4)),
         ),
         child: pw.Text(
-          "ÉLÈVES AYANT PAYÉ — ${libellePeriode.toUpperCase()}"
+          "EFFECTIF DES ÉLÈVES AYANT PAYÉ — ${libellePeriode.toUpperCase()}"
               "${sectionFilter != null ? '  |  Section : $sectionFilter' : '  |  Toute l\'école'}",
           style: pw.TextStyle(
             fontSize: 12.5,
@@ -727,182 +631,39 @@ extension FraisScolairesRapports on FraisScolaires {
         ),
       ),
       pw.SizedBox(height: 8),
-      pw.Container(
-        width: double.infinity,
-        padding: const pw.EdgeInsets.all(10),
-        decoration: pw.BoxDecoration(
-          color: PdfColors.green50,
-          border: pw.Border.all(color: PdfColors.green200, width: 0.8),
-          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(5)),
-        ),
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [
-            pw.Text(
-              "Effectif : $totEff élève(s)   •   Ont payé : $totPay "
-                  "(${taux(totPay, totEff)})"
-                  "${parMois ? '   •   Dont en ordre : $totOrdre' : ''}"
-                  "   •   N'ont rien payé : ${totEff - totPay}",
-              style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
-            ),
-            if (sousTotaux.length > 1) ...[
-              pw.SizedBox(height: 5),
-              ...sousTotaux.map((l) => pw.Padding(
-                padding: const pw.EdgeInsets.only(left: 8, bottom: 1),
-                child: pw.Text(
-                  "• ${l[1]} : ${l[3]} sur ${l[2]} élève(s) ont payé "
-                      "(${parMois ? l[6] : l[5]})",
-                  style: const pw.TextStyle(fontSize: 10),
-                ),
-              )),
-            ],
-          ],
-        ),
+      pw.Text(
+        "Effectif par section",
+        style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
       ),
-    ];
-
-    if (avecEffectif) {
-      widgets.addAll([
-        pw.SizedBox(height: 8),
-        pw.Text(
-          "Effectif par section et par classe",
-          style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
+      pw.SizedBox(height: 4),
+      if (total == 0)
+        pw.Text("Aucun élève n'a payé sur cette période.",
+            style: const pw.TextStyle(fontSize: 9.5))
+      else
+        pw.TableHelper.fromTextArray(
+          headers: const ['Section', "Effectif des élèves ayant payé"],
+          data: rows,
+          columnWidths: _buildColumnWidths([3.0, 2.0]),
+          headerStyle: _pdfHeaderDepenseStyle(),
+          headerDecoration: const pw.BoxDecoration(color: PdfColors.green800),
+          headerAlignment: pw.Alignment.center,
+          cellStyle: const pw.TextStyle(fontSize: 9.5),
+          cellAlignment: pw.Alignment.center,
+          cellAlignments: {0: pw.Alignment.centerLeft},
+          cellPadding:
+          const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          oddRowDecoration: const pw.BoxDecoration(color: PdfColors.green50),
         ),
-        pw.SizedBox(height: 4),
-        if (rows.length <= 1)
-          pw.Text("Aucun élève inscrit.",
-              style: const pw.TextStyle(fontSize: 9.5))
-        else
-          pw.TableHelper.fromTextArray(
-            headers: headers,
-            data: rows,
-            columnWidths: _buildColumnWidths(flex),
-            headerStyle: _pdfHeaderDepenseStyle(),
-            headerDecoration: const pw.BoxDecoration(color: PdfColors.green800),
-            headerAlignment: pw.Alignment.center,
-            cellStyle: const pw.TextStyle(fontSize: 8.5),
-            cellAlignment: pw.Alignment.centerRight,
-            cellAlignments: {
-              0: pw.Alignment.centerLeft,
-              1: pw.Alignment.centerLeft,
-            },
-            cellPadding:
-            const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-            oddRowDecoration: const pw.BoxDecoration(color: PdfColors.green50),
-          ),
-      ]);
-    }
-
-    if (archivesPayeurs.isNotEmpty) {
-      widgets.addAll([
-        pw.SizedBox(height: 4),
-        pw.Text(
-          "En plus : ${archivesPayeurs.length} élève(s) retiré(s) ou "
-              "archivé(s) ont payé ${formatMontant(montantArchives)} FC sur "
-              "cette période (non comptés dans l'effectif ci-dessus). "
-              "Montant total payé : "
-              "${formatMontant(totMontant + montantArchives)} FC.",
-          style: pw.TextStyle(
-              fontSize: 8.5,
-              fontStyle: pw.FontStyle.italic,
-              color: PdfColors.grey700),
-        ),
-      ]);
-    }
-
-    widgets.addAll([
       pw.SizedBox(height: 3),
       pw.Text(
-        parMois
-            ? "« Ont payé » : élèves ayant payé au moins une partie du mois. "
-            "« Dont en ordre » : élèves ayant payé la totalité du mois."
-            : period == 'today'
-            ? "« Ont payé » : élèves ayant effectué un paiement aujourd'hui."
-            : "« Ont payé » : élèves ayant effectué au moins un paiement "
-            "pendant l'année scolaire.",
+        "${parMois ? "Élèves ayant payé au moins une partie du mois." : period == 'today' ? "Élèves ayant effectué un paiement aujourd'hui." : "Élèves ayant effectué au moins un paiement pendant l'année scolaire."} "
+            "Les élèves en exception qui ne paient rien ne sont pas comptés.",
         style: pw.TextStyle(
             fontSize: 8.5,
             fontStyle: pw.FontStyle.italic,
             color: PdfColors.grey700),
       ),
-    ]);
-
-    if (avecListe) {
-      widgets.addAll([
-        pw.SizedBox(height: 12),
-        pw.Text(
-          "Liste des élèves ayant payé",
-          style: pw.TextStyle(fontSize: 11, fontWeight: pw.FontWeight.bold),
-        ),
-      ]);
-      bool auMoinsUn = false;
-      for (final sec in sections) {
-        final classes = groupes[sec]!;
-        for (final cl in _classesDansLOrdre(sec, classes.keys.toSet())) {
-          final payeurs = classes[cl]!.where(aPaye).toList()
-            ..sort((a, b) => _nomCompletEleve(a)
-                .toLowerCase()
-                .compareTo(_nomCompletEleve(b).toLowerCase()));
-          if (payeurs.isEmpty) continue;
-          auMoinsUn = true;
-          int n = 0;
-          widgets.addAll([
-            pw.SizedBox(height: 8),
-            pw.Text(
-              "$sec — $cl : ${payeurs.length} élève(s) sur "
-                  "${classes[cl]!.length}",
-              style: pw.TextStyle(
-                  fontSize: 10,
-                  fontWeight: pw.FontWeight.bold,
-                  color: PdfColors.green900),
-            ),
-            pw.SizedBox(height: 3),
-            pw.TableHelper.fromTextArray(
-              headers: [
-                'N°',
-                'Nom complet',
-                'Montant payé (FC)',
-                if (parMois) 'Statut du mois',
-              ],
-              data: payeurs.map((e) {
-                n++;
-                return [
-                  '$n',
-                  _nomCompletEleve(e),
-                  formatMontant(montant(e)),
-                  if (parMois) enOrdre(e) ? 'En ordre' : 'Paiement partiel',
-                ];
-              }).toList(),
-              columnWidths: _buildColumnWidths(
-                  parMois ? [0.5, 4.0, 1.5, 1.5] : [0.5, 4.5, 1.6]),
-              headerStyle: _pdfHeaderDepenseStyle(),
-              headerDecoration:
-              const pw.BoxDecoration(color: PdfColors.green700),
-              headerAlignment: pw.Alignment.center,
-              cellStyle: const pw.TextStyle(fontSize: 8.5),
-              cellAlignment: pw.Alignment.centerLeft,
-              cellAlignments: {
-                0: pw.Alignment.center,
-                2: pw.Alignment.centerRight,
-              },
-              cellPadding:
-              const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-              oddRowDecoration:
-              const pw.BoxDecoration(color: PdfColors.green50),
-            ),
-          ]);
-        }
-      }
-      if (!auMoinsUn) {
-        widgets.add(pw.Padding(
-          padding: const pw.EdgeInsets.only(top: 4),
-          child: pw.Text("Aucun élève n'a payé sur cette période.",
-              style: const pw.TextStyle(fontSize: 9.5)),
-        ));
-      }
-    }
-
-    return widgets;
+    ];
   }
 
   // ==========================================================================
