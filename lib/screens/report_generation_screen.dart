@@ -21,6 +21,9 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
   // ⚡ NOUVEAU — mois choisi pour le rapport mensuel (null = mois en cours)
   String? selectedMois;
   bool includeDepenses = true;
+  // ⚡ Liste nominative des élèves dans le rapport principal : activée par
+  // défaut ; désactivée, le tableau « LISTE DES ÉLÈVES » n'apparaît pas.
+  bool includeListeEleves = true;
   late final TextEditingController _cityController;
   bool _generating = false;
 
@@ -320,26 +323,44 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
           ],
           if (reportCategory == "principal") ...[
             _sectionCard(
-              title: "3. Dépenses dans le rapport",
-              subtitle: includeDepenses
-                  ? "La partie \"Dépenses\" (avec répartition par rubrique et "
+              title: "3. Contenu du rapport",
+              subtitle: "${includeDepenses ? "La partie \"Dépenses\" (avec répartition par rubrique et "
                   "par section) sera incluse dans le PDF. Pour un rapport "
                   "mensuel d'un mois choisi, seules les dépenses de ce mois "
-                  "sont affichées."
-                  : "Aucune information sur les dépenses n'apparaîtra dans "
-                  "le PDF. Seuls les élèves, les montants et les "
-                  "signataires y figureront.",
-              child: SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: includeDepenses,
-                onChanged: (val) => setState(() => includeDepenses = val),
-                title: const Text("Inclure la partie \"Dépenses\""),
-                secondary: Icon(
-                  includeDepenses
-                      ? Icons.checklist_rtl
-                      : Icons.checklist_rtl_outlined,
-                  color: includeDepenses ? Colors.indigo : Colors.grey,
-                ),
+                  "sont affichées." : "Aucune information sur les dépenses n'apparaîtra dans "
+                  "le PDF."}\n"
+                  "${includeListeEleves ? "La liste des élèves (nom par nom) sera incluse dans le PDF." : "La liste des élèves n'apparaîtra pas dans le PDF : seuls "
+                  "les effectifs, les totaux et les répartitions y "
+                  "figureront."}",
+              child: Column(
+                children: [
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: includeDepenses,
+                    onChanged: (val) => setState(() => includeDepenses = val),
+                    title: const Text("Inclure la partie \"Dépenses\""),
+                    secondary: Icon(
+                      includeDepenses
+                          ? Icons.checklist_rtl
+                          : Icons.checklist_rtl_outlined,
+                      color: includeDepenses ? Colors.indigo : Colors.grey,
+                    ),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: includeListeEleves,
+                    onChanged: (val) =>
+                        setState(() => includeListeEleves = val),
+                    title: const Text("Inclure la liste des élèves"),
+                    secondary: Icon(
+                      includeListeEleves
+                          ? Icons.people
+                          : Icons.people_outline,
+                      color:
+                      includeListeEleves ? Colors.indigo : Colors.grey,
+                    ),
+                  ),
+                ],
               ),
             ),
             const SizedBox(height: 16),
@@ -703,6 +724,7 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
         classFilter: selectedClass,
         city: city,
         includeDepenses: includeDepenses,
+        includeListeEleves: includeListeEleves,
         mois: moisChoisi,
       );
     } else {

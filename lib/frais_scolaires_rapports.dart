@@ -2395,6 +2395,8 @@ extension FraisScolairesRapports on FraisScolaires {
     String? classFilter,
     String? city,
     bool includeDepenses = true,
+    // ⚡ false = le tableau « LISTE DES ÉLÈVES » n'apparaît pas dans le PDF.
+    bool includeListeEleves = true,
     String? mois, // ⚡ NOUVEAU — mois scolaire choisi (rapport mensuel)
   }) async {
     // ⚡ NOUVEAU — s'assure que le réglage « montants personnalisés » est
@@ -2734,28 +2736,30 @@ extension FraisScolairesRapports on FraisScolaires {
           ),
           pw.SizedBox(height: 16),
           ..._buildStudentCountSection(students, label: countLabel),
-          pw.SizedBox(height: 16),
-          pw.Text("LISTE DES ÉLÈVES",
-              style: pw.TextStyle(
-                  fontSize: 16, fontWeight: pw.FontWeight.bold)),
-          pw.SizedBox(height: 10),
-          pw.TableHelper.fromTextArray(
-            headers:   headers,
-            data:      rows,
-            columnWidths: mainTableColumnWidths,
-            headerStyle: pw.TextStyle(
-                fontSize: mainHeaderFontSize,
-                fontWeight: pw.FontWeight.bold,
-                color: PdfColors.white),
-            headerDecoration:
-            const pw.BoxDecoration(color: PdfColors.indigo),
-            cellStyle: pw.TextStyle(fontSize: mainCellFontSize),
-            cellAlignment: pw.Alignment.centerLeft,
-            cellPadding:
-            const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 5),
-            oddRowDecoration:
-            const pw.BoxDecoration(color: PdfColors.indigo50),
-          ),
+          if (includeListeEleves) ...[
+            pw.SizedBox(height: 16),
+            pw.Text("LISTE DES ÉLÈVES",
+                style: pw.TextStyle(
+                    fontSize: 16, fontWeight: pw.FontWeight.bold)),
+            pw.SizedBox(height: 10),
+            pw.TableHelper.fromTextArray(
+              headers:   headers,
+              data:      rows,
+              columnWidths: mainTableColumnWidths,
+              headerStyle: pw.TextStyle(
+                  fontSize: mainHeaderFontSize,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.white),
+              headerDecoration:
+              const pw.BoxDecoration(color: PdfColors.indigo),
+              cellStyle: pw.TextStyle(fontSize: mainCellFontSize),
+              cellAlignment: pw.Alignment.centerLeft,
+              cellPadding:
+              const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+              oddRowDecoration:
+              const pw.BoxDecoration(color: PdfColors.indigo50),
+            ),
+          ],
           if (reportType == "annual") ...[
             pw.SizedBox(height: 26),
             pw.Text("RÉCAPITULATIF MENSUEL",
