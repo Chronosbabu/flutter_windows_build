@@ -981,6 +981,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     final cityController = TextEditingController(
         text: fraisScolaires.lastReportCity ?? 'Lubumbashi');
     bool generating = false;
+    bool inclureEffectifPayes = true;
+    bool inclureListePayes = false;
 
     await showDialog(
       context: context,
@@ -1086,6 +1088,36 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                           border: OutlineInputBorder(),
                         ),
                       ),
+                      const SizedBox(height: 14),
+                      const Text("4. Élèves ayant payé",
+                          style: TextStyle(
+                              fontWeight: FontWeight.bold, fontSize: 13)),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: inclureEffectifPayes,
+                        onChanged: (v) => setDialogState(
+                                () => inclureEffectifPayes = v ?? false),
+                        title: const Text(
+                            "Effectif par section et par classe"),
+                        subtitle: const Text(
+                            "Combien d'élèves ont payé, en ordre et "
+                                "rien payé, sur la période choisie."),
+                      ),
+                      CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        value: inclureListePayes,
+                        onChanged: (v) => setDialogState(
+                                () => inclureListePayes = v ?? false),
+                        title: const Text(
+                            "Liste nominative des élèves ayant payé"),
+                        subtitle: const Text(
+                            "Nom de chaque élève, classe par classe "
+                                "(rapport plus long)."),
+                      ),
                     ],
                   ),
                 ),
@@ -1133,6 +1165,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       mois: periode == 'month' ? moisChoisi : null,
                       sectionFilter: sectionChoisie,
                       city: city.isEmpty ? null : city,
+                      inclureEffectifPayes: inclureEffectifPayes,
+                      inclureListePayes: inclureListePayes,
                     );
 
                     if (!dialogContext.mounted) return;
