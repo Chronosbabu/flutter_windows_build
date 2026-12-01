@@ -13,6 +13,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String kReceiptPresetClassic = 'classic'; // première version (compacte)
 const String kReceiptPresetLarge = 'large'; // version actuelle (gros caractères)
 const String kReceiptPresetCustom = 'custom'; // personnalisé (experts)
+/// Reçus des autres frais uniquement : même format que les reçus du minerval.
+const String kReceiptPresetSame = 'same';
 
 // Codes de taille d'une zone de texte
 const int kSizeNormal = 0;
@@ -194,6 +196,22 @@ class ReceiptLayoutSettings {
   bool showConserver = true;
   bool bigSchoolName = true;
 
+  // ---- REÇUS DES AUTRES FRAIS : format et éléments à imprimer ----
+  /// 'same' (même format que le minerval) | 'classic' | 'large' | 'custom'
+  String afPreset = kReceiptPresetSame;
+  bool afLogo = false; // logo(s) de l'école (sinon : nom de l'école seul)
+  bool afInfosEcole = true; // adresse, téléphone… de l'école
+  bool afInfosEleve = true; // adresse, père, mère… de l'élève
+  bool afClasseSection = true;
+  bool afDate = true;
+  bool afMontantRequis = true;
+  bool afMontantPaye = true;
+  bool afTotalDejaPaye = false; // cumul de tous les versements
+  bool afResteAPayer = true;
+  bool afDetailTranches = false; // répartition du versement par tranche
+  bool afSignature = true;
+  bool afMerci = true;
+
   bool _charge = false;
   static const String _cleStockage = 'receipt_layout_v1';
 
@@ -277,6 +295,19 @@ class ReceiptLayoutSettings {
     'showMerci': showMerci,
     'showConserver': showConserver,
     'bigSchoolName': bigSchoolName,
+    'afPreset': afPreset,
+    'afLogo': afLogo,
+    'afInfosEcole': afInfosEcole,
+    'afInfosEleve': afInfosEleve,
+    'afClasseSection': afClasseSection,
+    'afDate': afDate,
+    'afMontantRequis': afMontantRequis,
+    'afMontantPaye': afMontantPaye,
+    'afTotalDejaPaye': afTotalDejaPaye,
+    'afResteAPayer': afResteAPayer,
+    'afDetailTranches': afDetailTranches,
+    'afSignature': afSignature,
+    'afMerci': afMerci,
   };
 
   int _entier(dynamic v, int defaut, int min, int max) {
@@ -340,7 +371,31 @@ class ReceiptLayoutSettings {
     showMerci = _bool(j['showMerci'], showMerci);
     showConserver = _bool(j['showConserver'], showConserver);
     bigSchoolName = _bool(j['bigSchoolName'], bigSchoolName);
+
+    final String af = j['afPreset']?.toString() ?? afPreset;
+    afPreset = (af == kReceiptPresetSame ||
+        af == kReceiptPresetClassic ||
+        af == kReceiptPresetLarge ||
+        af == kReceiptPresetCustom)
+        ? af
+        : kReceiptPresetSame;
+    afLogo = _bool(j['afLogo'], afLogo);
+    afInfosEcole = _bool(j['afInfosEcole'], afInfosEcole);
+    afInfosEleve = _bool(j['afInfosEleve'], afInfosEleve);
+    afClasseSection = _bool(j['afClasseSection'], afClasseSection);
+    afDate = _bool(j['afDate'], afDate);
+    afMontantRequis = _bool(j['afMontantRequis'], afMontantRequis);
+    afMontantPaye = _bool(j['afMontantPaye'], afMontantPaye);
+    afTotalDejaPaye = _bool(j['afTotalDejaPaye'], afTotalDejaPaye);
+    afResteAPayer = _bool(j['afResteAPayer'], afResteAPayer);
+    afDetailTranches = _bool(j['afDetailTranches'], afDetailTranches);
+    afSignature = _bool(j['afSignature'], afSignature);
+    afMerci = _bool(j['afMerci'], afMerci);
   }
+
+  /// Le mode personnalisé est utilisé par le minerval ou par les autres frais.
+  bool get utiliseModePersonnalise =>
+      preset == kReceiptPresetCustom || afPreset == kReceiptPresetCustom;
 
   Future<void> charger({bool force = false}) async {
     if (_charge && !force) return;
@@ -451,6 +506,20 @@ class ReceiptTheme {
       height: monthHeight ? PosTextSize.size2 : PosTextSize.size1,
       align: align,
     );
+  }
+
+  /// Thème des reçus des AUTRES FRAIS (format choisi à part).
+  static ReceiptTheme forAutresFrais(ReceiptLayoutSettings s) {
+    switch (s.afPreset) {
+      case kReceiptPresetClassic:
+        return ReceiptTheme.classic();
+      case kReceiptPresetLarge:
+        return ReceiptTheme.large();
+      case kReceiptPresetCustom:
+        return ReceiptTheme.custom(s);
+      default:
+        return fromSettings(s);
+    }
   }
 
   static ReceiptTheme fromSettings(ReceiptLayoutSettings s) {

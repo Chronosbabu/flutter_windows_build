@@ -3194,6 +3194,11 @@ class FraisScolaires {
       trancheNumero: numeroTranche,
       trancheTotal: aPayer != null ? tranches.length : 0,
       saisieLibre: saisieLibre,
+      eleveNom: '${eleve.nom} ${eleve.postNom} ${eleve.prenom}'
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim(),
+      eleveClasse: eleve.classe,
+      eleveSection: eleve.section,
     );
     autresFraisPaiementsByYear
         .putIfAbsent(currentYear, () => [])
@@ -3267,6 +3272,9 @@ class FraisScolaires {
           trancheNumero: cible + 1,
           trancheTotal: tranches.length,
           saisieLibre: p.saisieLibre,
+          eleveNom: p.eleveNom,
+          eleveClasse: p.eleveClasse,
+          eleveSection: p.eleveSection,
         );
       }
       cumulAvant += p.montant;
@@ -3310,6 +3318,200 @@ class FraisScolaires {
       montantApres: 0,
     ));
 
+    await saveData();
+  }
+
+  // ==========================================================================
+  // ⚡ PAIEMENTS « AUTRES FRAIS » SANS ÉLÈVE (« Élève introuvable »)
+  // --------------------------------------------------------------------------
+  // Un paiement « autres frais » est relié à l'élève par son ID. Si plus
+  // aucune fiche ne porte cet ID (élève supprimé définitivement de la
+  // corbeille, corbeille vidée, fiche reçue d'un autre ordinateur puis
+  // supprimée…), le paiement reste compté dans les totaux mais le rapport
+  // ne peut plus afficher le nom : « Élève introuvable ».
+  // Ces outils permettent de retrouver le nom, de rattacher le paiement au
+  // bon élève ou de l'annuler (l'annulation est transmise aux autres
+  // ordinateurs par la synchronisation).
+  // ==========================================================================
+
+  String _nomCompletPourPaiement(Eleve e) =>
+      '${e.nom} ${e.postNom} ${e.prenom}'
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+
+  /// Écrit le nom, la classe et la section de [e] dans ses paiements
+  /// « autres frais » (toutes les années) qui ne les ont pas encore.
+  bool _figerIdentitePaiementsAutresFrais(Eleve e) {
+    if (e.id.isEmpty) return false;
+    bool change = false;
+    final String nom = _nomCompletPourPaiement(e);
+    for (final liste in autresFraisPaiementsByYear.values) {
+      for (final p in liste) {
+        if (p.eleveId != e.id) continue;
+        if (p.eleveNom.isEmpty && nom.isNotEmpty) {
+          p.eleveNom = nom;
+          change = true;
+        }
+        if (p.eleveClasse.isEmpty && e.classe.isNotEmpty) {
+          p.eleveClasse = e.classe;
+          change = true;
+        }
+        if (p.eleveSection.isEmpty && e.section.isNotEmpty) {
+          p.eleveSection = e.section;
+          change = true;
+        }
+      }
+    }
+    return change;
+  }
+
+  /// Complète le nom de l'élève dans les anciens paiements « autres frais »
+  /// (enregistrés avant que ce nom ne soit gardé dans le paiement).
+  /// Appelé au chargement des données : ne sauvegarde rien lui-même.
+  bool completerIdentitePaiementsAutresFrais() {
+    bool change = false;
+    final Set<String> vus = {};
+    final listes = <List<Eleve>>[
+      currentData.eleves,
+      for (final y in history.values) y.eleves,
+      elevesSupprimesData.eleves,
+    ];
+    for (final liste in listes) {
+      for (final e in liste) {
+        if (!vus.add(e.id)) continue;
+        if (_figerIdentitePaiementsAutresFrais(e)) change = true;
+      }
+    }
+    return change;
+  }
+
+  /// Fiche d'un élève par son ID dans N'IMPORTE QUELLE année (ou archive).
+  Eleve? _trouverEleveToutesAnnees(String id) {
+    if (id.isEmpty) return null;
+    final e = trouverEleveParId(id);
+    if (e != null) return e;
+    for (final y in history.values) {
+      for (final x in y.eleves) {
+        if (x.id == id) return x;
+      }
+    }
+    return null;
+  }
+
+  /// Nom connu pour un élève, même si sa fiche n'existe plus : fiches de
+  /// toutes les années, nom gardé dans un paiement, journal des
+  /// modifications. Vide si on ne le retrouve nulle part.
+  String nomConnuPourEleveId(String id) {
+    final e = _trouverEleveToutesAnnees(id);
+    if (e != null) return _nomCompletPourPaiement(e);
+    for (final liste in autresFraisPaiementsByYear.values) {
+      for (final p in liste) {
+        if (p.eleveId == id && p.eleveNom.trim().isNotEmpty) {
+          return p.eleveNom.trim();
+        }
+      }
+    }
+    for (final a in adminAuditLog) {
+      if (a.eleveId == id && a.eleveNomComplet.trim().isNotEmpty) {
+        return a.eleveNomComplet.replaceAll(RegExp(r'\s+'), ' ').trim();
+      }
+    }
+    return '';
+  }
+
+  /// Nom à afficher pour le paiement [p] : nom de la fiche si elle existe,
+  /// sinon nom gardé / retrouvé, sinon « Élève introuvable (ID …) ».
+  String nomAffichePaiementAutreFrais(AutreFraisPaiement p, [String? year]) {
+    final e = trouverEleveParId(p.eleveId, year);
+    if (e != null) return _nomCompletPourPaiement(e);
+    final String connu = p.eleveNom.trim().isNotEmpty
+        ? p.eleveNom.trim()
+        : nomConnuPourEleveId(p.eleveId);
+    if (connu.isNotEmpty) return '$connu (fiche supprimée)';
+    return p.eleveId.trim().isEmpty
+        ? 'Élève introuvable (sans ID)'
+        : 'Élève introuvable (ID ${p.eleveId})';
+  }
+
+  /// Paiements « autres frais » de l'année dont l'élève n'a plus de fiche.
+  List<AutreFraisPaiement> paiementsAutresFraisSansEleve([String? year]) {
+    final y = year ?? currentYear;
+    return getAutresFraisPaiementsForYear(y)
+        .where((p) => trouverEleveParId(p.eleveId, y) == null)
+        .toList();
+  }
+
+  /// Rattache un paiement « sans élève » à la fiche [eleve].
+  Future<void> rattacherPaiementAutreFrais({
+    required AutreFraisPaiement paiement,
+    required Eleve eleve,
+    String? year,
+  }) async {
+    final y = year ?? currentYear;
+    final liste = autresFraisPaiementsByYear[y];
+    final idx = liste?.indexWhere((p) => p.id == paiement.id) ?? -1;
+    if (liste == null || idx < 0) {
+      throw Exception('Paiement introuvable.');
+    }
+    final AutreFraisPaiement p = liste[idx];
+    final String ancienId = p.eleveId;
+    final String ancienNom = p.eleveNom.trim().isNotEmpty
+        ? p.eleveNom.trim()
+        : nomConnuPourEleveId(ancienId);
+    p.eleveId = eleve.id;
+    p.eleveNom = _nomCompletPourPaiement(eleve);
+    p.eleveClasse = eleve.classe;
+    p.eleveSection = eleve.section;
+
+    final AutreFrais? frais = _trouverAutreFrais(p.autreFraisId);
+    if (frais != null) {
+      _reaffecterTranchesPaiementsAutreFrais(frais, eleve, y);
+    }
+
+    adminAuditLog.add(AdminAuditLog(
+      id: 'AUD${DateTime.now().microsecondsSinceEpoch}',
+      action: 'rattachement',
+      eleveId: eleve.id,
+      eleveNomComplet: _nomCompletPourPaiement(eleve),
+      classe: eleve.classe,
+      mois: '${_libelleAuditPaiementAutreFrais(p)} — rattaché (avant : '
+          '${ancienNom.isNotEmpty ? ancienNom : 'élève introuvable'}, '
+          'ID ${ancienId.isEmpty ? '-' : ancienId})',
+      montantAvant: p.montant,
+      montantApres: p.montant,
+    ));
+    await saveData();
+  }
+
+  /// Annule un paiement « sans élève » (retiré des totaux ; l'annulation
+  /// est transmise aux autres ordinateurs et notée dans le journal).
+  Future<void> annulerPaiementAutreFraisSansEleve({
+    required AutreFraisPaiement paiement,
+    String? year,
+  }) async {
+    final y = year ?? currentYear;
+    final liste = autresFraisPaiementsByYear[y];
+    final idx = liste?.indexWhere((p) => p.id == paiement.id) ?? -1;
+    if (liste == null || idx < 0) {
+      throw Exception('Paiement introuvable.');
+    }
+    final AutreFraisPaiement p = liste[idx];
+    final String nom = p.eleveNom.trim().isNotEmpty
+        ? p.eleveNom.trim()
+        : nomConnuPourEleveId(p.eleveId);
+    liste.removeAt(idx);
+    paiementsAutresFraisAnnules.add(p.id);
+
+    adminAuditLog.add(AdminAuditLog(
+      id: 'AUD${DateTime.now().microsecondsSinceEpoch}',
+      action: 'annulation',
+      eleveId: p.eleveId,
+      eleveNomComplet: nom.isNotEmpty ? nom : 'Élève introuvable',
+      classe: p.eleveClasse,
+      mois: '${_libelleAuditPaiementAutreFrais(p)} — paiement sans élève',
+      montantAvant: p.montant,
+      montantApres: 0,
+    ));
     await saveData();
   }
 
@@ -3373,6 +3575,9 @@ class FraisScolaires {
       trancheNumero: p.trancheNumero,
       trancheTotal: p.trancheTotal,
       saisieLibre: saisieLibre,
+      eleveNom: p.eleveNom,
+      eleveClasse: p.eleveClasse,
+      eleveSection: p.eleveSection,
     );
 
     if (frais != null) {
@@ -4049,6 +4254,7 @@ class FraisScolaires {
       Eleve eleve, {
         String motif = 'Suppression manuelle',
       }) async {
+    _figerIdentitePaiementsAutresFrais(eleve);
     currentData.eleves.removeWhere((e) => e.id == eleve.id);
     elevesSupprimesData.eleves.removeWhere((e) => e.id == eleve.id);
     elevesSupprimesData.eleves.add(eleve);
@@ -4162,6 +4368,11 @@ class FraisScolaires {
   }
 
   Future<void> supprimerDefinitivementEleveArchive(String eleveId) async {
+    // ⚡ Ses paiements « autres frais » restent dans la caisse : on y garde
+    // son nom, sinon les rapports afficheraient « Élève introuvable ».
+    for (final e in elevesSupprimesData.eleves) {
+      if (e.id == eleveId) _figerIdentitePaiementsAutresFrais(e);
+    }
     elevesSupprimesData.eleves.removeWhere((e) => e.id == eleveId);
     dateSuppressionEleves.remove(eleveId);
     motifSuppressionEleves.remove(eleveId);
@@ -4169,6 +4380,9 @@ class FraisScolaires {
   }
 
   Future<void> viderHistoriqueElevesSupprimes() async {
+    for (final e in elevesSupprimesData.eleves) {
+      _figerIdentitePaiementsAutresFrais(e);
+    }
     elevesSupprimesData = SchoolYearData(eleves: []);
     dateSuppressionEleves = {};
     motifSuppressionEleves = {};

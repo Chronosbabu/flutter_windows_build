@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'approbation_connexion_dialog.dart';
+import '../services/device_auth.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'dart:convert';
@@ -208,6 +210,8 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'registration_id': _sanitize(_idController.text),
+          'device_name':     DeviceAuth.nomAppareil(),
+          'platform':        DeviceAuth.plateforme(),
           'password':        password,
           'school_name':     _schoolName,
         }),
@@ -218,6 +222,8 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
         if (mounted) {
           final appState = Provider.of<AppState>(context, listen: false);
           final realCode = _sanitize(data['school_code'] as String);
+          // 🔐 premier appareil de l'école : jeton remis à l'activation.
+          await DeviceAuth.instance.enregistrer(data['device_token'] as String?);
           await appState.setSchoolCode(realCode);
           await appState.updateSchoolName(data['school_name']);
           await appState.setBackupPassword(password);
@@ -343,6 +349,16 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
             return;
           }
 
+          // 🔐 Nouvel appareil : confirmation sur le téléphone du promoteur
+          // (chiffre à toucher), puis récupération des données.
+          if (!mounted) return;
+          final erreurAppareil = await obtenirJetonAppareil(context,
+              schoolCode: code, motDePasse: password);
+          if (erreurAppareil != null) {
+            if (mounted) setState(() => _errorMsg = erreurAppareil);
+            return;
+          }
+
           await _restoreAllData(code, password);
         } else {
           setState(() => _errorMsg = "Mot de passe incorrect.");
@@ -399,6 +415,10 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
           final fraisScolaires = FraisScolaires();
           fraisScolaires.schoolCode = code;
           await fraisScolaires.loadData();
+          // 🔐 Données d'une AUTRE école restées après une déconnexion
+          // forcée : mises de côté, jamais mélangées à cette école.
+          await fraisScolaires.mettreDeCoteDonneesAutreEcole(code);
+          fraisScolaires.schoolCode = code;
           dernierAvertissementsFusion = <String>[];
           await fraisScolaires.mergeRestoredData(data);
           await fraisScolaires.saveData();

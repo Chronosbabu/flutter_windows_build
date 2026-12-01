@@ -37,6 +37,28 @@ class EscPosPrinterService {
     }
   }
 
+  /// Thème des reçus des AUTRES FRAIS (format choisi à part dans
+  /// « Mise en forme reçus »).
+  static Future<ReceiptTheme> _loadThemeAutresFrais() async {
+    try {
+      await receiptLayout.charger();
+      return ReceiptTheme.forAutresFrais(receiptLayout);
+    } catch (e, st) {
+      _log('EXCEPTION lecture des réglages des reçus autres frais, format '
+          'actuel utilisé par défaut : $e\n$st');
+      return ReceiptTheme.fromSettings(ReceiptLayoutSettings());
+    }
+  }
+
+  /// Ligne « libellé : montant » des reçus des autres frais.
+  static List<int> _ligneMontant(
+      Generator g, ReceiptTheme t, String libelle, String valeur) {
+    return g.row([
+      PosColumn(text: libelle, width: 7, styles: t.row),
+      PosColumn(text: valeur, width: 5, styles: t.amountSingle),
+    ]);
+  }
+
   static List<int> _sepLine(Generator g, ReceiptTheme t, String ch) {
     return g.text(ch * t.cols, styles: t.center);
   }
@@ -80,10 +102,11 @@ class EscPosPrinterService {
   /// d'exemple identiques à l'aperçu). Les vrais reçus ne le passent jamais.
   static List<int> _infoBlock(
       Generator generator, ReceiptTheme t, String studentId, String studentName,
-      {Map<String, String>? infosForcees}) {
+      {Map<String, String>? infosForcees, bool autresFrais = false}) {
     try {
       final s = receiptLayout;
       if (!s.afficherInfosSup) return <int>[];
+      if (autresFrais && !s.afInfosEleve) return <int>[];
       final Map<String, String> info;
       if (infosForcees != null) {
         info = infosForcees;
@@ -128,6 +151,7 @@ class EscPosPrinterService {
         required String schoolName,
         required Uint8List? logoBytes,
         required String contexte,
+        bool infosEcole = true,
       }) {
     List<int> bytes = [];
     bytes += _sepLine(generator, t, '=');
@@ -150,7 +174,7 @@ class EscPosPrinterService {
       bytes += generator.text(schoolName.toUpperCase(),
           styles: t.schoolFor(schoolName));
     }
-    bytes += _schoolInfoBlock(generator, t);
+    if (infosEcole) bytes += _schoolInfoBlock(generator, t);
     return bytes;
   }
 
@@ -186,10 +210,10 @@ class EscPosPrinterService {
   }
 
   static List<int> _footer(Generator generator, ReceiptTheme t,
-      {bool conserver = true}) {
+      {bool conserver = true, bool? merci}) {
     List<int> bytes = [];
     bytes += _sepLine(generator, t, '=');
-    if (t.showMerci) {
+    if (merci ?? t.showMerci) {
       bytes += generator.text(
         'Merci pour votre paiement !',
         styles: t.bodyCenter,
@@ -1398,6 +1422,10 @@ Write-Output \$result
   // ---------------------------------------------------------------------------
   // REÇU : AUTRE FRAIS (UN SEUL)
   // ---------------------------------------------------------------------------
+  // Le format (grand, compact, personnalisé ou identique au minerval) et les
+  // éléments imprimés se choisissent dans « Mise en forme reçus », rubrique
+  // « Reçus des autres frais ». Par défaut, seuls trois montants simples
+  // apparaissent : Montant requis, Montant payé et Reste à payer.
 
   static Future<bool> printAutreFraisReceipt({
     required String printerName,
@@ -1409,12 +1437,15 @@ Write-Output \$result
     required double montant,
     Uint8List? logoBytes,
     bool duplicata = false,
-    // ⚡ NOUVEAU (optionnels) — situation après ce paiement. Absents pour les
-    // reçus déjà en file d'attente : le reçu s'imprime alors comme avant.
+    // Situation après ce paiement. Absente pour d'anciens reçus en file
+    // d'attente : les lignes correspondantes ne sont alors pas imprimées.
     double? cumulPaye,
     double? totalDu,
     double? resteAPayer,
     String? tranchesCouvertes,
+    // UNIQUEMENT pour le reçu d'essai (données d'exemple de l'aperçu).
+    Map<String, String>? infosEleveEssai,
+    String? noteExplicative,
   }) async {
     _log('printAutreFraisReceipt appelé — imprimante="$printerName" '
         'élève="$studentName" frais="$titreFrais" montant=$montant '
@@ -1430,7 +1461,8 @@ Write-Output \$result
       final profile = await CapabilityProfile.load();
       final generator = Generator(PaperSize.mm80, profile);
       List<int> bytes = [];
-      final t = await _loadTheme();
+      final t = await _loadThemeAutresFrais();
+      final s = receiptLayout;
 
       generator.setGlobalCodeTable('CP1252');
 
@@ -1440,85 +1472,96 @@ Write-Output \$result
       final String heure =
           '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
 
+      // ---- En-tête : logo(s) / nom de l'école + infos de l'école ----
       bytes += _schoolHeader(
         generator,
         t,
         schoolName: schoolName,
-        logoBytes: logoBytes,
+        logoBytes: s.afLogo ? logoBytes : null,
         contexte: 'printAutreFraisReceipt',
+        infosEcole: s.afInfosEcole,
       );
 
+      // ---- Titre : nom du frais ----
       final String texteTitre = duplicata
           ? '${titreFrais.toUpperCase()} (DUPLICATA)'
           : titreFrais.toUpperCase();
       bytes += generator.text(texteTitre, styles: t.titleFor(texteTitre));
+      if (noteExplicative != null && noteExplicative.trim().isNotEmpty) {
+        bytes += generator.text(
+          noteExplicative.trim().toUpperCase(),
+          styles: t.bodyCenter,
+        );
+      }
       bytes += _sepLine(generator, t, '=');
 
+      // ---- Élève ----
       bytes += generator.text('Nom complet :', styles: t.label);
       bytes += generator.text(
         studentName.toUpperCase(),
         styles: t.nameStyle(studentName),
       );
-      bytes += _infoBlock(generator, t, '', studentName);
+      bytes += _infoBlock(generator, t, '', studentName,
+          infosForcees: infosEleveEssai, autresFrais: true);
 
-      bytes += generator.row([
-        PosColumn(text: 'Cl. : $classe', width: 6, styles: t.row),
-        PosColumn(text: 'Sect. : $section', width: 6, styles: t.row),
-      ]);
-      bytes += generator.row([
-        PosColumn(text: 'Date :', width: t.dateLabelWidth, styles: t.row),
-        PosColumn(
-            text: '$today $heure',
-            width: 12 - t.dateLabelWidth,
-            styles: t.dateValue),
-      ]);
+      if (s.afClasseSection) {
+        bytes += generator.row([
+          PosColumn(text: 'Cl. : $classe', width: 6, styles: t.row),
+          PosColumn(text: 'Sect. : $section', width: 6, styles: t.row),
+        ]);
+      }
+      if (s.afDate) {
+        bytes += generator.row([
+          PosColumn(text: 'Date :', width: t.dateLabelWidth, styles: t.row),
+          PosColumn(
+              text: '$today $heure',
+              width: 12 - t.dateLabelWidth,
+              styles: t.dateValue),
+        ]);
+      }
 
-      bytes += _sepLine(generator, t, '-');
-      bytes += generator.row([
-        PosColumn(text: 'Montant payé :', width: 7, styles: t.row),
-        PosColumn(
-          text: '${montant.toStringAsFixed(0)} FC',
-          width: 5,
-          styles: t.amountSingle,
-        ),
-      ]);
-      if (tranchesCouvertes != null && tranchesCouvertes.trim().isNotEmpty) {
+      // ---- Montants (seulement ceux qui sont cochés) ----
+      final List<int> montants = [];
+      if (s.afMontantRequis && totalDu != null) {
+        montants.addAll(_ligneMontant(generator, t, 'Montant requis :',
+            '${totalDu.toStringAsFixed(0)} FC'));
+      }
+      if (s.afMontantPaye) {
+        montants.addAll(_ligneMontant(generator, t, 'Montant payé :',
+            '${montant.toStringAsFixed(0)} FC'));
+      }
+      if (s.afDetailTranches &&
+          tranchesCouvertes != null &&
+          tranchesCouvertes.trim().isNotEmpty) {
         for (final ligne in tranchesCouvertes.split('\n')) {
           if (ligne.trim().isEmpty) continue;
-          bytes += generator.text(ligne.trim(), styles: t.row);
+          for (final l in _wrap(ligne.trim(), t.cols)) {
+            montants.addAll(generator.text(l, styles: t.row));
+          }
         }
       }
-      if (cumulPaye != null && resteAPayer != null) {
-        if (totalDu != null) {
-          bytes += generator.row([
-            PosColumn(text: 'Total dû :', width: 7, styles: t.row),
-            PosColumn(
-                text: '${totalDu.toStringAsFixed(0)} FC',
-                width: 5,
-                styles: t.row),
-          ]);
-        }
-        bytes += generator.row([
-          PosColumn(text: 'Cumul payé :', width: 7, styles: t.row),
-          PosColumn(
-              text: '${cumulPaye.toStringAsFixed(0)} FC',
-              width: 5,
-              styles: t.row),
-        ]);
-        bytes += generator.row([
-          PosColumn(text: 'Reste à payer :', width: 7, styles: t.row),
-          PosColumn(
-              text: resteAPayer <= 0
-                  ? 'SOLDÉ'
-                  : '${resteAPayer.toStringAsFixed(0)} FC',
-              width: 5,
-              styles: t.row),
-        ]);
+      if (s.afTotalDejaPaye && cumulPaye != null) {
+        montants.addAll(_ligneMontant(generator, t, 'Total déjà payé :',
+            '${cumulPaye.toStringAsFixed(0)} FC'));
+      }
+      if (s.afResteAPayer && resteAPayer != null) {
+        montants.addAll(_ligneMontant(
+            generator,
+            t,
+            'Reste à payer :',
+            resteAPayer <= 0
+                ? '0 FC (soldé)'
+                : '${resteAPayer.toStringAsFixed(0)} FC'));
+      }
+      if (montants.isNotEmpty) {
+        bytes += _sepLine(generator, t, '-');
+        bytes += montants;
       }
       bytes += _sepLine(generator, t, '-');
 
-      bytes += _signatureBlock(generator, t);
-      bytes += _footer(generator, t, conserver: false);
+      // ---- Signature et pied de page ----
+      if (s.afSignature) bytes += _signatureBlock(generator, t);
+      bytes += _footer(generator, t, conserver: false, merci: s.afMerci);
 
       final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
       _log('printAutreFraisReceipt terminé pour "$studentName" '
@@ -1534,6 +1577,8 @@ Write-Output \$result
   // ---------------------------------------------------------------------------
   // REÇU : AUTRES FRAIS (PLUSIEURS PAIEMENTS)
   // ---------------------------------------------------------------------------
+  // Même format et mêmes éléments (école, élève, classe, date, signature,
+  // remerciement) que le reçu d'un seul autre frais.
 
   static Future<bool> printAutresFraisTransactionsReceipt({
     required String printerName,
@@ -1564,7 +1609,8 @@ Write-Output \$result
       final profile = await CapabilityProfile.load();
       final generator = Generator(PaperSize.mm80, profile);
       List<int> bytes = [];
-      final t = await _loadTheme();
+      final t = await _loadThemeAutresFrais();
+      final s = receiptLayout;
 
       generator.setGlobalCodeTable('CP1252');
 
@@ -1578,8 +1624,9 @@ Write-Output \$result
         generator,
         t,
         schoolName: schoolName,
-        logoBytes: logoBytes,
+        logoBytes: s.afLogo ? logoBytes : null,
         contexte: 'printAutresFraisTransactionsReceipt',
+        infosEcole: s.afInfosEcole,
       );
 
       final String texteTitre =
@@ -1592,16 +1639,20 @@ Write-Output \$result
         studentName.toUpperCase(),
         styles: t.nameStyle(studentName),
       );
-      bytes += _infoBlock(generator, t, '', studentName);
+      bytes += _infoBlock(generator, t, '', studentName, autresFrais: true);
 
-      bytes += generator.row([
-        PosColumn(text: 'Cl. : $classe', width: 6, styles: t.row),
-        PosColumn(text: 'Sect. : $section', width: 6, styles: t.row),
-      ]);
-      bytes += generator.text(
-        'Imprimé le : $today $heure',
-        styles: t.detail,
-      );
+      if (s.afClasseSection) {
+        bytes += generator.row([
+          PosColumn(text: 'Cl. : $classe', width: 6, styles: t.row),
+          PosColumn(text: 'Sect. : $section', width: 6, styles: t.row),
+        ]);
+      }
+      if (s.afDate) {
+        bytes += generator.text(
+          'Imprimé le : $today $heure',
+          styles: t.detail,
+        );
+      }
 
       bytes += _sepLine(generator, t, '-');
       bytes += generator.text(
@@ -1655,8 +1706,8 @@ Write-Output \$result
       ]);
       bytes += _sepLine(generator, t, '-');
 
-      bytes += _signatureBlock(generator, t);
-      bytes += _footer(generator, t, conserver: false);
+      if (s.afSignature) bytes += _signatureBlock(generator, t);
+      bytes += _footer(generator, t, conserver: false, merci: s.afMerci);
 
       final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
       _log('printAutresFraisTransactionsReceipt terminé pour '
@@ -1668,4 +1719,5 @@ Write-Output \$result
       return false;
     }
   }
+
 }

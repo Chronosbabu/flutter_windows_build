@@ -23,6 +23,13 @@ const String _kPereExemple = 'Mukendi Pierre';
 const String _kMereExemple = 'Kabeya Marie';
 const String _kNaissanceExemple = '14/05/2010';
 const String _kChampPersoExemple = 'Exemple';
+// Autres frais d'exemple (aperçu + essai).
+const String _kFraisExemple = 'Frais d\'examen - Tranche 2';
+const double _kAfRequis = 50000;
+const double _kAfPaye = 20000;
+const double _kAfDejaPaye = 45000;
+const String _kAfTranchesExemple = 'Tranche 2 : 20000 FC (partielle, reste '
+    '5000 FC)';
 
 /// Mêmes clés que le résolveur de l'écran d'accueil.
 Map<String, String> _infosEleveExemple(List<String> champsPerso) {
@@ -91,12 +98,24 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
 
   void _choisirFormat(String p) {
     setState(() {
-      if (p == kReceiptPresetCustom && _s.preset != kReceiptPresetCustom) {
+      if (p == kReceiptPresetCustom && !_s.utiliseModePersonnalise) {
         _s.appliquerBase(_s.preset == kReceiptPresetClassic
             ? kReceiptPresetClassic
             : kReceiptPresetLarge);
       }
       _s.preset = p;
+    });
+  }
+
+  /// Format des reçus des AUTRES FRAIS.
+  void _choisirFormatAutresFrais(String p) {
+    setState(() {
+      if (p == kReceiptPresetCustom && !_s.utiliseModePersonnalise) {
+        _s.appliquerBase(_s.preset == kReceiptPresetClassic
+            ? kReceiptPresetClassic
+            : kReceiptPresetLarge);
+      }
+      _s.afPreset = p;
     });
   }
 
@@ -153,6 +172,187 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
     } finally {
       if (mounted) setState(() => _printing = false);
     }
+  }
+
+  Future<void> _imprimerEssaiAutresFrais() async {
+    setState(() => _printing = true);
+    try {
+      await _enregistrer(silencieux: true);
+      final prefs = await SharedPreferences.getInstance();
+      final printerName = prefs.getString('printer_name') ?? '';
+      if (printerName.isEmpty) {
+        _snack('Aucune imprimante choisie. Sélectionnez-la dans les '
+            'Paramètres.', color: Colors.orange);
+        return;
+      }
+      final logo = await _logo();
+      final fs = widget.fraisScolaires;
+      // Mêmes valeurs d'exemple que l'aperçu des autres frais.
+      final bool ok = await EscPosPrinterService.printAutreFraisReceipt(
+        printerName: printerName,
+        schoolName: fs.config.schoolName,
+        titreFrais: _kFraisExemple,
+        studentName: _kNomExemple,
+        classe: _kClasseExemple,
+        section: _kSectionExemple,
+        montant: _kAfPaye,
+        totalDu: _kAfRequis,
+        cumulPaye: _kAfDejaPaye,
+        resteAPayer: _kAfRequis - _kAfDejaPaye,
+        tranchesCouvertes: _kAfTranchesExemple,
+        logoBytes: logo,
+        infosEleveEssai: _infosEleveExemple(_s.champsPerso),
+        noteExplicative: "REÇU D'ESSAI",
+      );
+      _snack(
+        ok ? '🖨️ Reçu d\'essai (autres frais) envoyé.'
+            : '❌ Échec de l\'impression d\'essai.',
+        color: ok ? Colors.green : Colors.red,
+      );
+    } finally {
+      if (mounted) setState(() => _printing = false);
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // REÇUS DES AUTRES FRAIS : format et éléments à imprimer
+  // ------------------------------------------------------------------------
+
+  Widget _choixFormatAutresFrais(
+      String valeur, String titre, String description) {
+    final bool actif = _s.afPreset == valeur;
+    return Card(
+      color: actif ? Colors.teal.shade50 : null,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+            color: actif ? Colors.teal : Colors.grey.shade300,
+            width: actif ? 2 : 1),
+      ),
+      child: ListTile(
+        leading: Icon(
+          actif ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+          color: Colors.teal,
+        ),
+        title: Text(titre, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text(description),
+        onTap: () => _choisirFormatAutresFrais(valeur),
+      ),
+    );
+  }
+
+  Widget _caseAf(String titre, bool valeur, ValueChanged<bool> onChanged,
+      {String? sousTitre}) {
+    return CheckboxListTile(
+      dense: true,
+      contentPadding: EdgeInsets.zero,
+      controlAffinity: ListTileControlAffinity.leading,
+      title: Text(titre),
+      subtitle: sousTitre == null ? null : Text(sousTitre),
+      value: valeur,
+      onChanged: (v) => setState(() => onChanged(v ?? false)),
+    );
+  }
+
+  List<Widget> _sectionAutresFrais() {
+    return [
+      const Text(
+        'Choisissez le format et ce qui apparaît sur les reçus des autres '
+            'frais (inscription, uniforme, examen…). Ces réglages ne '
+            'changent pas les reçus du minerval.',
+        style: TextStyle(fontSize: 12.5, color: Colors.black54),
+      ),
+      const SizedBox(height: 12),
+      const Text('Format', style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 6),
+      _choixFormatAutresFrais(
+        kReceiptPresetSame,
+        'Même format que le minerval',
+        'Les reçus des autres frais suivent le format choisi en 1.',
+      ),
+      _choixFormatAutresFrais(
+        kReceiptPresetLarge,
+        'Grand format',
+        'Gros caractères, grand espace pour la signature et le cachet.',
+      ),
+      _choixFormatAutresFrais(
+        kReceiptPresetClassic,
+        'Classique compact',
+        'Caractères normaux, reçu plus court.',
+      ),
+      _choixFormatAutresFrais(
+        kReceiptPresetCustom,
+        'Personnalisé (experts)',
+        'Utilise les réglages de la « Personnalisation avancée ».',
+      ),
+      const Divider(height: 24),
+      const Text('Montants imprimés',
+          style: TextStyle(fontWeight: FontWeight.bold)),
+      const Text(
+        'Conseillé : Montant requis, Montant payé et Reste à payer — '
+            'simple à comprendre pour les parents.',
+        style: TextStyle(fontSize: 12, color: Colors.black54),
+      ),
+      _caseAf('Montant requis', _s.afMontantRequis,
+              (v) => _s.afMontantRequis = v,
+          sousTitre: 'Montant total à payer pour ce frais'),
+      _caseAf('Montant payé', _s.afMontantPaye, (v) => _s.afMontantPaye = v,
+          sousTitre: 'Montant versé lors de ce paiement'),
+      _caseAf('Reste à payer', _s.afResteAPayer, (v) => _s.afResteAPayer = v,
+          sousTitre: 'Ce qu\'il reste à payer après ce paiement'),
+      _caseAf('Total déjà payé', _s.afTotalDejaPaye,
+              (v) => _s.afTotalDejaPaye = v,
+          sousTitre: 'Cumul de tous les versements pour ce frais (utile '
+              'quand le parent paie en plusieurs fois)'),
+      _caseAf('Détail des tranches', _s.afDetailTranches,
+              (v) => _s.afDetailTranches = v,
+          sousTitre: 'Ex. « Tranche 1 : 10000 FC (soldée) »'),
+      const Divider(height: 24),
+      const Text('Autres éléments du reçu',
+          style: TextStyle(fontWeight: FontWeight.bold)),
+      _caseAf('Logo(s) de l\'école', _s.afLogo, (v) => _s.afLogo = v,
+          sousTitre: 'Sinon, seul le nom de l\'école est imprimé'),
+      _caseAf('Informations de l\'école (section 2)', _s.afInfosEcole,
+              (v) => _s.afInfosEcole = v),
+      _caseAf('Informations de l\'élève (section 3)', _s.afInfosEleve,
+              (v) => _s.afInfosEleve = v),
+      _caseAf('Classe et section', _s.afClasseSection,
+              (v) => _s.afClasseSection = v),
+      _caseAf('Date et heure', _s.afDate, (v) => _s.afDate = v),
+      _caseAf('Signature / cachet', _s.afSignature,
+              (v) => _s.afSignature = v),
+      _caseAf('« Merci pour votre paiement ! »', _s.afMerci,
+              (v) => _s.afMerci = v),
+      const SizedBox(height: 12),
+      const Text('Aperçu du reçu des autres frais',
+          style: TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 8),
+      Center(
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: _ReceiptPreview(
+            t: ReceiptTheme.forAutresFrais(_s),
+            s: _s,
+            schoolName: widget.fraisScolaires.config.schoolName,
+            autresFrais: true,
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      SizedBox(
+        height: 46,
+        child: OutlinedButton.icon(
+          icon: _printing
+              ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.print),
+          label: const Text('Enregistrer et imprimer un essai (autres frais)'),
+          onPressed: _printing ? null : _imprimerEssaiAutresFrais,
+        ),
+      ),
+    ];
   }
 
   // ------------------------------------------------------------------------
@@ -460,7 +660,7 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
       );
     }
 
-    final bool perso = _s.preset == kReceiptPresetCustom;
+    final bool perso = _s.utiliseModePersonnalise;
     final theme = ReceiptTheme.fromSettings(_s);
     final List<String> questions =
     List<String>.from(widget.fraisScolaires.config.customFieldQuestions);
@@ -547,9 +747,12 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
               ),
             ],
           ]),
+          const SizedBox(height: 12),
+          _section('4. Reçus des autres frais', Icons.payments,
+              _sectionAutresFrais()),
           if (perso) ...[
             const SizedBox(height: 12),
-            _section('4. Personnalisation avancée', Icons.tune, [
+            _section('5. Personnalisation avancée', Icons.tune, [
               const Text('Repartir d\'un des deux formats :',
                   style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 8),
@@ -663,7 +866,8 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
             ]),
           ],
           const SizedBox(height: 12),
-          _section(perso ? '5. Aperçu' : '4. Aperçu', Icons.visibility, [
+          _section(perso ? '6. Aperçu (minerval)' : '5. Aperçu (minerval)',
+              Icons.visibility, [
             const Text(
               'Aperçu indicatif : le résultat exact dépend de l\'imprimante. '
                   'Utilisez l\'impression d\'essai pour vérifier.',
@@ -735,9 +939,13 @@ class _ReceiptPreview extends StatelessWidget {
   final ReceiptTheme t;
   final ReceiptLayoutSettings s;
   final String schoolName;
+  final bool autresFrais;
 
   const _ReceiptPreview(
-      {required this.t, required this.s, required this.schoolName});
+      {required this.t,
+        required this.s,
+        required this.schoolName,
+        this.autresFrais = false});
 
   static const double _base = 11.0;
   static const double _cw = 6.6; // largeur d'un caractère de base
@@ -864,6 +1072,8 @@ class _ReceiptPreview extends StatelessWidget {
       }
     }
 
+    if (autresFrais) return _apercuAutresFrais(infos, infosEcole);
+
     return Container(
       width: _paper + 24,
       padding: const EdgeInsets.all(12),
@@ -922,6 +1132,81 @@ class _ReceiptPreview extends StatelessWidget {
           if (t.showMerci)
             _txt('Merci pour votre paiement !', t.bodyCenter),
           if (t.showConserver) _txt('Conservez ce reçu.', t.conserver),
+          _sep('='),
+        ],
+      ),
+    );
+  }
+
+  /// Aperçu du reçu d'un AUTRE FRAIS (mêmes règles que l'impression).
+  Widget _apercuAutresFrais(List<Widget> infos, List<Widget> infosEcole) {
+    const String nom = _kNomExemple;
+    final String titre = _kFraisExemple.toUpperCase();
+    Widget montant(String libelle, String valeur) => _row([
+      _Col(libelle, 7, t.row),
+      _Col(valeur, 5, t.amountSingle),
+    ]);
+    const double reste = _kAfRequis - _kAfDejaPaye;
+    final List<Widget> montants = [
+      if (s.afMontantRequis)
+        montant('Montant requis :', '${_kAfRequis.toStringAsFixed(0)} FC'),
+      if (s.afMontantPaye)
+        montant('Montant payé :', '${_kAfPaye.toStringAsFixed(0)} FC'),
+      if (s.afDetailTranches)
+        for (final l in decouperTexteRecu(_kAfTranchesExemple, t.cols))
+          _txt(l, t.row),
+      if (s.afTotalDejaPaye)
+        montant(
+            'Total déjà payé :', '${_kAfDejaPaye.toStringAsFixed(0)} FC'),
+      if (s.afResteAPayer)
+        montant('Reste à payer :', '${reste.toStringAsFixed(0)} FC'),
+    ];
+    return Container(
+      width: _paper + 24,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: Colors.grey.shade400),
+        boxShadow: const [
+          BoxShadow(color: Colors.black12, blurRadius: 6, offset: Offset(0, 2))
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _sep('='),
+          if (s.afLogo)
+            _entete()
+          else
+            _txt(schoolName.toUpperCase(), t.schoolFor(schoolName)),
+          if (s.afInfosEcole) ...infosEcole,
+          _txt(titre, t.titleFor(titre)),
+          _sep('='),
+          _txt('Nom complet :', t.label),
+          _txt(nom, t.nameStyle(nom)),
+          if (s.afInfosEleve) ...infos,
+          if (s.afClasseSection)
+            _row([
+              _Col('Cl. : $_kClasseExemple', 6, t.row),
+              _Col('Sect. : $_kSectionExemple', 6, t.row),
+            ]),
+          if (s.afDate)
+            _row([
+              _Col('Date :', t.dateLabelWidth, t.row),
+              _Col('17/11/2026 09:30', 12 - t.dateLabelWidth, t.dateValue),
+            ]),
+          if (montants.isNotEmpty) ...[
+            _sep('-'),
+            ...montants,
+          ],
+          _sep('-'),
+          if (s.afSignature) ...[
+            _txt(t.signatureLabel, t.signature),
+            SizedBox(height: t.signatureFeed * 13.0),
+            _txt('.' * t.cols, t.center),
+          ],
+          _sep('='),
+          if (s.afMerci) _txt('Merci pour votre paiement !', t.bodyCenter),
           _sep('='),
         ],
       ),

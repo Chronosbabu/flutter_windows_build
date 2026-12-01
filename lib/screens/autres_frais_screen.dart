@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../frais_scolaires.dart';
 import '../models.dart';
 import 'recouvrement_autres_frais_screen.dart';
+import 'paiements_sans_eleve_screen.dart';
 
 class AutresFraisScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
@@ -466,6 +467,8 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
   }
 
   Future<void> _payerUnSeul(Eleve eleve, {double? montant}) async {
+    // ⚡ Anti double-clic : un seul paiement à la fois.
+    if (_processing) return;
     if (selectedFrais == null) return;
     if (widget.fraisScolaires.hasPaidAutreFrais(eleve, selectedFrais!)) return;
     setState(() => _processing = true);
@@ -511,6 +514,7 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
   }
 
   Future<void> _payerSelection() async {
+    if (_processing) return;
     if (selectedFrais == null || selectedStudentIds.isEmpty) return;
     setState(() => _processing = true);
 
@@ -580,12 +584,16 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
     }
     final ctrl = TextEditingController();
     String? erreur;
+    // ⚡ Anti double-clic : la fenêtre ne peut lancer qu'UN paiement (un 2e
+    // clic fermait aussi l'écran et enregistrait un 2e paiement).
+    bool dejaValide = false;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           void validerSaisie() {
+            if (dejaValide) return;
             final v = double.tryParse(ctrl.text
                 .trim()
                 .replaceAll(' ', '')
@@ -600,6 +608,7 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
               "Montant trop élevé. Maximum possible : ${_fc(statut.reste)}.");
               return;
             }
+            dejaValide = true;
             Navigator.pop(ctx);
             _payerUnSeul(eleve, montant: v);
           }
@@ -648,6 +657,8 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
                         onPressed: montantEntier <= 0
                             ? null
                             : () {
+                          if (dejaValide) return;
+                          dejaValide = true;
                           Navigator.pop(ctx);
                           _payerUnSeul(eleve);
                         },
@@ -713,7 +724,11 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
     final totals = <String, double>{};
     for (final p in _paiementsDuFraisSelectionne()) {
       final eleve = widget.fraisScolaires.trouverEleveParId(p.eleveId);
-      final label = eleve != null ? eleve.classe : "Élève(s) introuvable(s)";
+      final label = eleve != null
+          ? eleve.classe
+          : (p.eleveClasse.isNotEmpty
+          ? "${p.eleveClasse} (fiches supprimées)"
+          : "Élève(s) introuvable(s)");
       totals[label] = (totals[label] ?? 0) + p.montant;
     }
     return totals;
@@ -723,7 +738,11 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
     final totals = <String, double>{};
     for (final p in _paiementsDuFraisSelectionne()) {
       final eleve = widget.fraisScolaires.trouverEleveParId(p.eleveId);
-      final label = eleve != null ? eleve.section : "Élève(s) introuvable(s)";
+      final label = eleve != null
+          ? eleve.section
+          : (p.eleveSection.isNotEmpty
+          ? "${p.eleveSection} (fiches supprimées)"
+          : "Élève(s) introuvable(s)");
       totals[label] = (totals[label] ?? 0) + p.montant;
     }
     return totals;
@@ -2187,6 +2206,55 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
     );
   }
 
+  // ⚡ Paiements dont l'élève n'a plus de fiche (« Élève introuvable »).
+  void _ouvrirPaiementsSansEleve() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            PaiementsSansEleveScreen(fraisScolaires: widget.fraisScolaires),
+      ),
+    ).then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Widget _bandeauSansEleve() {
+    final sansEleve = widget.fraisScolaires.paiementsAutresFraisSansEleve();
+    if (sansEleve.isEmpty) return const SizedBox.shrink();
+    final double total = sansEleve.fold(0.0, (s, p) => s + p.montant);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Material(
+        color: Colors.orange.shade50,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: _ouvrirPaiementsSansEleve,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(
+              children: [
+                const Icon(Icons.warning_amber_rounded, color: Colors.orange),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    "${sansEleve.length} paiement(s) d'autres frais "
+                        "(${total.toStringAsFixed(0)} FC) d'élève(s) dont la "
+                        "fiche n'existe plus — ils faussent les rapports. "
+                        "Appuyez pour vérifier / réparer.",
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
+                const Icon(Icons.chevron_right),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final fraisList = widget.fraisScolaires.getAutresFrais();
@@ -2219,6 +2287,11 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
             icon: const Icon(Icons.fact_check),
             tooltip: "Recouvrement par tranche / mois",
             onPressed: selectedFrais == null ? null : _ouvrirRecouvrement,
+          ),
+          IconButton(
+            icon: const Icon(Icons.person_off),
+            tooltip: "Paiements sans élève (« Élève introuvable »)",
+            onPressed: _ouvrirPaiementsSansEleve,
           ),
         ],
       ),
@@ -2267,6 +2340,7 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
                     prefixIcon: Icon(Icons.search),
                   ),
                 ),
+                _bandeauSansEleve(),
                 if (selectedFrais != null) ...[
                   const SizedBox(height: 12),
                   Row(

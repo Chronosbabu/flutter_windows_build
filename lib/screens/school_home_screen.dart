@@ -193,6 +193,16 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
 
     if (stateCode != null && stateCode.isNotEmpty) {
       if (localCode != stateCode) {
+        // 🔐 Les données de cet ordinateur sont celles d'une AUTRE école
+        // (déconnexion forcée puis activation / connexion d'une autre
+        // école) : on les met de côté au lieu de les renommer, sinon elles
+        // seraient envoyées au serveur sous le code de cette école.
+        if (localCode != null &&
+            localCode.trim().isNotEmpty &&
+            localCode.trim().toUpperCase() !=
+                stateCode.trim().toUpperCase()) {
+          await fraisScolaires.mettreDeCoteDonneesAutreEcole(stateCode);
+        }
         fraisScolaires.schoolCode = stateCode;
         await fraisScolaires.saveData();
       }

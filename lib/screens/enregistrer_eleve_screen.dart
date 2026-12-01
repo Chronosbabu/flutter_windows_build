@@ -757,9 +757,10 @@ class _EnregistrerEleveScreenState extends State<EnregistrerEleveScreen> {
       }
 
       AutreFrais? autreFraisPaye;
+      AutreFraisPaiement? paiementAutreFrais;
       if (_payerAutreFrais && _selectedAutreFraisPaiement != null) {
         final fraisChoisi = _selectedAutreFraisPaiement!;
-        await widget.fraisScolaires.payAutreFrais(
+        paiementAutreFrais = await widget.fraisScolaires.payAutreFrais(
           frais: fraisChoisi,
           eleve: nouvelEleve,
           enregistrePar: 'Direction',
@@ -806,6 +807,7 @@ class _EnregistrerEleveScreenState extends State<EnregistrerEleveScreen> {
         await widget.fraisScolaires.printOrQueueAutreFraisReceipt(
           eleve: nouvelEleve,
           frais: autreFraisPaye,
+          paiement: paiementAutreFrais,
         );
       }
 

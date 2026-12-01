@@ -423,9 +423,9 @@ class JournalCaisseCalcul {
         lignes.add(LigneVersement(
           date: isoDate(p.date),
           heure: aUneHeure ? p.date : null,
-          nom: e == null ? 'Élève introuvable (${p.eleveId})' : nomComplet(e),
-          classe: e?.classe ?? '',
-          section: e?.section ?? '',
+          nom: e == null ? fs.nomAffichePaiementAutreFrais(p) : nomComplet(e),
+          classe: e?.classe ?? p.eleveClasse,
+          section: e?.section ?? p.eleveSection,
           mode: ModeVersement.especes,
           autreFrais: true,
           detail: ['$libelle : ${formatMontant(p.montant)}'],

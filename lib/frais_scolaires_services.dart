@@ -588,13 +588,24 @@ extension FraisScolairesServices on FraisScolaires {
       try {
         data.addAll(situationApresPaiementAutreFrais(frais, eleve, paiement));
       } catch (_) {}
+    } else {
+      // Sans paiement précis : situation actuelle de l'élève pour ce frais
+      // (montant requis, déjà payé, reste à payer).
+      try {
+        final statut = getStatutAutreFrais(frais, eleve);
+        data['cumulPaye'] = statut.totalPaye;
+        data['totalDu'] = statut.totalDu;
+        data['resteAPayer'] = statut.reste;
+      } catch (_) {}
     }
 
     final printerName = await _currentPrinterName();
     if (printerName.isNotEmpty) {
+      final logoBytes = await _loadLogoBytesForPrinting();
       final bool ok = await EscPosPrinterService.printAutreFraisReceipt(
         printerName: printerName,
         schoolName: config.schoolName,
+        logoBytes: logoBytes,
         titreFrais: data['titreFrais'] as String,
         studentName: data['studentName'] as String,
         classe: data['classe'] as String,
@@ -670,6 +681,7 @@ extension FraisScolairesServices on FraisScolaires {
           ok = await EscPosPrinterService.printAutreFraisReceipt(
             printerName: printerName,
             schoolName: config.schoolName,
+            logoBytes: logoBytes,
             titreFrais: data['titreFrais'] as String? ?? '',
             studentName: data['studentName'] as String? ?? '',
             classe: data['classe'] as String? ?? '',
@@ -1701,6 +1713,11 @@ extension FraisScolairesServices on FraisScolaires {
         : null;
 
     await _assignMissingIds();
+    // ⚡ Garde le nom de l'élève dans ses paiements « autres frais » (pour
+    // qu'ils restent lisibles si sa fiche est supprimée un jour).
+    try {
+      completerIdentitePaiementsAutresFrais();
+    } catch (_) {}
   }
 
   Future<void> loadData() async {
@@ -1885,6 +1902,48 @@ extension FraisScolairesServices on FraisScolaires {
     }
     _resetEtatEnMemoire();
     _localLoadFailed = false;
+  }
+
+  /// ⚡ DÉCONNEXION FORCÉE PUIS CONNEXION À UNE AUTRE ÉCOLE.
+  /// Quand le promoteur déconnecte cet ordinateur (ou que la connexion est
+  /// refusée), les données restent sur l'ordinateur — pour ne rien perdre
+  /// si on se reconnecte à la MÊME école. Mais si on se connecte ensuite à
+  /// une AUTRE école, ces données ne doivent jamais y être mélangées.
+  /// À appeler juste après [loadData] : si les données chargées
+  /// appartiennent à une autre école, elles sont copiées dans un fichier à
+  /// part (jamais supprimé automatiquement) puis retirées de l'ordinateur.
+  /// Retourne le chemin de cette copie, ou null si rien n'a été fait.
+  Future<String?> mettreDeCoteDonneesAutreEcole(String code) async {
+    final String cible = code.trim().toUpperCase();
+    final String local = (schoolCode ?? '').trim().toUpperCase();
+    if (cible.isEmpty || local.isEmpty || local == cible) return null;
+
+    await _saveChain.catchError((_) {});
+    if (_dataFilePath == null) {
+      final dir = await getApplicationDocumentsDirectory();
+      _dataFilePath = '${dir.path}/school_fees_data.json';
+    }
+    final file = File(_dataFilePath!);
+    String? copie;
+    if (await file.exists()) {
+      final String nomSur = local.replaceAll(RegExp(r'[^A-Z0-9_-]'), '_');
+      copie = '${file.parent.path}/school_fees_data.autre_ecole_'
+          '${nomSur}_${_syncHorodatage()}.json';
+      await file.copy(copie);
+    }
+    await _journaliserSync({
+      'action': 'changement_ecole',
+      'ancienne_ecole': local,
+      'nouvelle_ecole': cible,
+      'copie_securite': copie,
+      'resume': resumeSynchronisation(),
+    });
+    if (await file.exists()) await file.delete();
+    _resetEtatEnMemoire();
+    _initDefaultData();
+    _localLoadFailed = false;
+    schoolCode = cible;
+    return copie;
   }
 
   Future<void> changeYear(String newYear) async {
@@ -2626,6 +2685,13 @@ extension FraisScolairesServices on FraisScolaires {
           for (final p in l)
             if (p.id.isNotEmpty) '${p.id}|${_syncEmpreinteAfp(p)}',
       },
+      'txh': {
+        for (final y in history.values)
+          for (final e in y.eleves)
+            for (final t in e.transactions)
+              if ((t['id']?.toString().trim() ?? '').isNotEmpty)
+                '${t['id'].toString().trim()}|${_syncEmpreinteTx(t)}',
+      },
     };
   }
 
@@ -2652,8 +2718,24 @@ extension FraisScolairesServices on FraisScolaires {
   String _syncEmpreinteClasse(Eleve e) =>
       _syncEmpreinte(json.encode([e.section, e.classe]));
 
-  String _syncEmpreinteAfp(AutreFraisPaiement p) =>
-      _syncEmpreinte(json.encode(p.toJson()));
+  // Le nom / la classe / la section de l'élève gardés dans le paiement ne
+  // comptent pas : ils sont complétés automatiquement sur chaque ordinateur
+  // et ne sont pas une « modification » du paiement (sinon une vraie
+  // modification faite ailleurs n'était plus reprise).
+  String _syncEmpreinteAfp(AutreFraisPaiement p) {
+    final m = p.toJson()
+      ..remove('eleveNom')
+      ..remove('eleveClasse')
+      ..remove('eleveSection');
+    return _syncEmpreinte(json.encode(m));
+  }
+
+  // ⚡ Empreinte du MONTANT d'une transaction du minerval : permet de savoir
+  // si un montant a été modifié sur cet ordinateur, sur un autre, ou les deux.
+  String _syncEmpreinteTx(Map<String, dynamic> t) {
+    final double montant = (t['amount'] as num?)?.toDouble() ?? 0.0;
+    return montant.toStringAsFixed(2);
+  }
 
   Map<String, String> _syncLireEmpreintes(Set<String>? entrees) {
     final m = <String, String>{};
@@ -2739,6 +2821,22 @@ extension FraisScolairesServices on FraisScolaires {
     }
     final infos = <String>{};
     final classes = <String>{};
+    final txh = <String>{};
+    if (h is Map) {
+      for (final y in h.values) {
+        if (y is Map && y['eleves'] is List) {
+          for (final e in (y['eleves'] as List)) {
+            if (e is! Map || e['transactions'] is! List) continue;
+            for (final x in (e['transactions'] as List)) {
+              if (x is! Map) continue;
+              final tid = x['id']?.toString().trim() ?? '';
+              if (tid.isEmpty) continue;
+              txh.add('$tid|${_syncEmpreinteTx(Map<String, dynamic>.from(x))}');
+            }
+          }
+        }
+      }
+    }
     if (h is Map) {
       for (final entree in h.entries) {
         final y = entree.value;
@@ -2783,6 +2881,7 @@ extension FraisScolairesServices on FraisScolaires {
       'infos': infos,
       'classes': classes,
       'afp': afp,
+      'txh': txh,
     };
   }
 
@@ -2809,6 +2908,23 @@ extension FraisScolairesServices on FraisScolaires {
   }
 
   bool _syncVide(dynamic v) => v == null || v.toString().trim().isEmpty;
+
+  /// ⚡ Sans base de synchronisation (fichier d'une ancienne version), on ne
+  /// peut pas savoir si un même ID cache un nom corrigé ou deux enfants
+  /// différents. On considère que c'est le MÊME enfant quand seul le NOM ou
+  /// seul le POST-NOM diffère (même prénom, même classe). Si le prénom
+  /// diffère, ce peut être un frère / une sœur : on garde deux fiches.
+  bool _syncNomCorrigeSansBase(Eleve a, Eleve b) {
+    if (_syncNorm(a.prenom) != _syncNorm(b.prenom)) return false;
+    if (_syncNorm(a.prenom).isEmpty) return false;
+    if (a.classe.isNotEmpty &&
+        b.classe.isNotEmpty &&
+        _syncNorm(a.classe) != _syncNorm(b.classe)) {
+      return false;
+    }
+    return _syncNorm(a.nom) == _syncNorm(b.nom) ||
+        _syncNorm(a.postNom) == _syncNorm(b.postNom);
+  }
 
   // ⚡ Vrai si les deux fiches ont au moins une transaction en commun (même
   // identifiant) : c'est alors le même enfant, même si le nom a été corrigé.
@@ -2952,6 +3068,8 @@ extension FraisScolairesServices on FraisScolaires {
       List<Map<String, dynamic>> locales,
       List<Map<String, dynamic>> serveur, {
         Set<String>? base,
+        Map<String, String> baseMontants = const {},
+        void Function()? surMontantRepris,
       }) {
     final Set<String> b = base ?? <String>{};
     String idDe(Map<String, dynamic> t) => t['id']?.toString().trim() ?? '';
@@ -2989,7 +3107,31 @@ extension FraisScolairesServices on FraisScolaires {
         continue;
       }
       if (id.isNotEmpty && parId.containsKey(id)) {
-        _syncAppliquerDateSiPlusRecente(parId[id]!, t);
+        final cible = parId[id]!;
+        // ⚡ Montant modifié sur un AUTRE ordinateur seulement : on le
+        // reprend (avant : cet ordinateur gardait l'ancien montant puis le
+        // renvoyait au serveur, la correction était perdue).
+        final String? hBase = baseMontants[id];
+        if (hBase != null) {
+          final String hLocal = _syncEmpreinteTx(cible);
+          final String hServeur = _syncEmpreinteTx(t);
+          if (hLocal == hBase && hServeur != hBase) {
+            cible['amount'] = t['amount'];
+            for (final k in const ['modifiePar', 'modifieLe']) {
+              if (t.containsKey(k)) cible[k] = t[k];
+            }
+            surMontantRepris?.call();
+          } else if (hLocal != hBase &&
+              hServeur != hBase &&
+              hLocal != hServeur) {
+            dernierAvertissementsFusion.add(
+                "Le montant d'un paiement (${cible['mois'] ?? ''}) a été "
+                    "modifié sur cet ordinateur ET sur un autre : la version "
+                    "de cet ordinateur a été gardée "
+                    "(${_syncEmpreinteTx(cible)} FC).");
+          }
+        }
+        _syncAppliquerDateSiPlusRecente(cible, t);
         continue;
       }
       classer(Map<String, dynamic>.from(t));
@@ -3076,7 +3218,9 @@ extension FraisScolairesServices on FraisScolaires {
   bool _syncFusionnerEleve(
       Eleve localEleve, Eleve serverEleve, Set<String> baseTx,
       [Map<String, String> baseInfos = const {},
-        String? empreinteBaseClasse]) {
+        String? empreinteBaseClasse,
+        Map<String, String> baseMontants = const {}]) {
+    bool montantRepris = false;
     if (localEleve.id.isEmpty && serverEleve.id.isNotEmpty) {
       localEleve.id = serverEleve.id;
     }
@@ -3112,7 +3256,10 @@ extension FraisScolairesServices on FraisScolaires {
     });
 
     final List<Map<String, dynamic>> mergedTransactions =
-    _fusionnerTransactionsSansDoublons(txLocales, txServeur, base: baseTx);
+    _fusionnerTransactionsSansDoublons(txLocales, txServeur,
+        base: baseTx,
+        baseMontants: baseMontants,
+        surMontantRepris: () => montantRepris = true);
 
     String idDe(Map<String, dynamic> t) => t['id']?.toString().trim() ?? '';
     final idsL = txLocales.map(idDe).where((i) => i.isNotEmpty).toSet();
@@ -3140,6 +3287,14 @@ extension FraisScolairesServices on FraisScolaires {
       ..clear()
       ..addAll(paidReconstruit);
 
+    // Un montant repris d'un autre ordinateur : la répartition par mois de
+    // cet élève est recalculée (comme après une modification sur place).
+    if (montantRepris) {
+      try {
+        recalculerRepartitionMoisPourEleve(localEleve);
+      } catch (_) {}
+    }
+
     if (lesDeuxOntAjoute) {
       for (final entry in paidReconstruit.entries) {
         try {
@@ -3160,6 +3315,10 @@ extension FraisScolairesServices on FraisScolaires {
     final Map<String, String> baseAfp = _syncLireEmpreintes(_syncBase['afp']);
     final Map<String, String> baseClasses =
     _syncLireEmpreintes(_syncBase['classes']);
+    final Map<String, String> baseMontants =
+    _syncLireEmpreintes(_syncBase['txh']);
+    // Aucune base : fichier d'une ancienne version (ou jamais synchronisé).
+    final bool sansBase = _syncBase.isEmpty;
     // ⚡ IDs déjà présents à la dernière synchronisation de cet ordinateur :
     // un élève avec un de ces IDs est forcément le même enfant, même si son
     // nom a été modifié depuis.
@@ -3298,7 +3457,8 @@ extension FraisScolairesServices on FraisScolaires {
             // une fiche avec l'ancien nom et une avec le nouveau).
             if (!idsDejaSynchronises.contains(s.id) &&
                 !_syncMemeIdentite(l, s) &&
-                !_syncPartagentUnPaiement(l, s)) {
+                !_syncPartagentUnPaiement(l, s) &&
+                !(sansBase && _syncNomCorrigeSansBase(l, s))) {
               final String ancien = l.id;
               final String nouveau = generateLocalStudentId(l.nom,
                   idsReserves: idsServeurToutesAnnees);
@@ -3313,7 +3473,7 @@ extension FraisScolairesServices on FraisScolaires {
             }
             pris[idx] = true;
             if (_syncFusionnerEleve(l, s, baseTx, baseInfos,
-                baseClasses['$year|${s.id}'])) {
+                baseClasses['$year|${s.id}'], baseMontants)) {
               besoinRecalcul = true;
             }
             continue;
@@ -3334,7 +3494,7 @@ extension FraisScolairesServices on FraisScolaires {
             final l = instantane[idx];
             if (s.id.isNotEmpty && s.id != l.id) idRemap[s.id] = l.id;
             if (_syncFusionnerEleve(l, s, baseTx, baseInfos,
-                baseClasses['$year|${s.id}'])) {
+                baseClasses['$year|${s.id}'], baseMontants)) {
               besoinRecalcul = true;
             }
             continue;
@@ -3509,10 +3669,13 @@ extension FraisScolairesServices on FraisScolaires {
 
       for (var entry in serverPaiements.entries) {
         final year       = entry.key;
+        // ⚡ Les paiements d'un TYPE de frais supprimé sont GARDÉS (l'argent
+        // a été reçu ; le message de suppression le promet). Avant, ils
+        // étaient effacés à la synchronisation suivante, sur tous les
+        // ordinateurs, et la protection « chiffres anormaux » bloquait
+        // ensuite toutes les synchronisations.
         final serverList = entry.value
-            .where((p) =>
-        !paiementsAutresFraisAnnules.contains(p.id) &&
-            !autresFraisSupprimesIds.contains(p.autreFraisId))
+            .where((p) => !paiementsAutresFraisAnnules.contains(p.id))
             .toList();
 
         for (final p in serverList) {
@@ -3552,9 +3715,7 @@ extension FraisScolairesServices on FraisScolaires {
       }
 
       for (final liste in autresFraisPaiementsByYear.values) {
-        liste.removeWhere((p) =>
-        paiementsAutresFraisAnnules.contains(p.id) ||
-            autresFraisSupprimesIds.contains(p.autreFraisId));
+        liste.removeWhere((p) => paiementsAutresFraisAnnules.contains(p.id));
       }
     }
 
@@ -3641,6 +3802,11 @@ extension FraisScolairesServices on FraisScolaires {
     }
 
     await _assignMissingIds();
+    // ⚡ Garde le nom de l'élève dans ses paiements « autres frais » (pour
+    // qu'ils restent lisibles si sa fiche est supprimée un jour).
+    try {
+      completerIdentitePaiementsAutresFrais();
+    } catch (_) {}
 
     if (besoinRecalcul) {
       try {

@@ -109,6 +109,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
   }
 
   Future<void> _openAddDepenseDialog() async {
+    bool enregistrementEnCours = false;
     final motifController = TextEditingController();
     final montantController = TextEditingController();
 
@@ -541,6 +542,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                     foregroundColor: Colors.white,
                   ),
                   onPressed: () async {
+                    // ⚡ Anti double-clic : une seule dépense enregistrée.
+                    if (enregistrementEnCours) return;
                     final motif = motifController.text.trim();
                     final montantText =
                     montantController.text.trim().replaceAll(',', '.');
@@ -614,6 +617,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       if (continuer != true) return;
                     }
 
+                    if (enregistrementEnCours) return;
+                    enregistrementEnCours = true;
                     await fraisScolaires.addDepense(
                       motif: motif,
                       montant: montant,
@@ -1005,6 +1010,102 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     );
   }
 
+  // ⚡ NOUVEAU — RACCOURCIS dans les historiques (dépenses / entrées) :
+  // ajouter une dépense ou une entrée, ouvrir les preuves de paiement, les
+  // autres répartitions, etc. sans repasser par la page Répartition.
+  // [depuisDepenses] : vrai dans l'historique des dépenses, faux dans celui
+  // des entrées. [rafraichir] met à jour l'historique au retour.
+  Widget _raccourcisHistorique(
+      BuildContext dialogContext,
+      VoidCallback rafraichir, {
+        required bool depuisDepenses,
+      }) {
+    Widget chip(IconData icone, String label, Color couleur,
+        Future<void> Function() action) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: ActionChip(
+          avatar: Icon(icone, size: 16, color: couleur),
+          label: Text(label,
+              style: TextStyle(fontSize: 11, color: couleur)),
+          side: BorderSide(color: couleur.withAlpha(120)),
+          backgroundColor: couleur.withAlpha(18),
+          visualDensity: VisualDensity.compact,
+          onPressed: () async {
+            await action();
+            if (mounted && dialogContext.mounted) rafraichir();
+          },
+        ),
+      );
+    }
+
+    // Ouvre une page par-dessus l'historique ; au retour on y revient.
+    Future<void> ouvrir(Widget page) => Navigator.push(
+      dialogContext,
+      MaterialPageRoute(builder: (_) => page),
+    );
+
+    // Passe d'un historique à l'autre (ferme celui-ci d'abord).
+    Future<void> basculer(VoidCallback ouvrirAutre) async {
+      Navigator.pop(dialogContext);
+      ouvrirAutre();
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text("Raccourcis",
+            style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                color: Colors.black54)),
+        const SizedBox(height: 2),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              chip(Icons.money_off, "Ajouter une dépense",
+                  Colors.red.shade700, _startAddDepense),
+              chip(Icons.add_circle, "Entrer de l'argent",
+                  Colors.green.shade700, _startAddEntree),
+              if (depuisDepenses)
+                chip(Icons.history, "Historique des entrées",
+                    Colors.green.shade700,
+                        () => basculer(_openHistoriqueEntreesDialog))
+              else
+                chip(Icons.history, "Historique des dépenses",
+                    Colors.red.shade700,
+                        () => basculer(_openHistoriqueDialog)),
+              chip(Icons.fact_check, "Preuves de paiement",
+                  Colors.deepPurple,
+                      () => ouvrir(_PreuvesPaiementScreen(
+                      fraisScolaires: fraisScolaires))),
+              chip(Icons.point_of_sale, "Journal de caisse",
+                  Colors.deepPurple,
+                      () => ouvrir(JournalCaisseScreen(
+                      fraisScolaires: fraisScolaires))),
+              chip(Icons.account_tree, "Autres répartitions", Colors.indigo,
+                      () => ouvrir(_AutresRepartitionsScreen(
+                      fraisScolaires: fraisScolaires))),
+              chip(Icons.calendar_view_month, "Dépenses par rubrique/mois",
+                  Colors.orange.shade800,
+                      () => ouvrir(DepensesRubriqueMoisScreen(
+                      fraisScolaires: fraisScolaires))),
+              chip(Icons.picture_as_pdf, "Rapport des dépenses",
+                  Colors.red.shade700, _openRapportDepensesDialog),
+              chip(Icons.show_chart, "Courbe d'évolution",
+                  Colors.teal.shade700,
+                      () => ouvrir(
+                      _EvolutionScreen(fraisScolaires: fraisScolaires))),
+            ],
+          ),
+        ),
+        const Divider(height: 14),
+      ],
+    );
+  }
+
   void _openHistoriqueDialog() {
     String filtre = 'all';
     showDialog(
@@ -1041,6 +1142,11 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    _raccourcisHistorique(
+                      dialogContext,
+                          () => setDialogState(() {}),
+                      depuisDepenses: true,
+                    ),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,
@@ -1456,6 +1562,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
   }
 
   Future<void> _openAddEntreeDialog() async {
+    bool enregistrementEnCours = false;
     final justificationController = TextEditingController();
     final motifController = TextEditingController();
     final montantController = TextEditingController();
@@ -1904,6 +2011,9 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       return;
                     }
 
+                    // ⚡ Anti double-clic : une seule entrée enregistrée.
+                    if (enregistrementEnCours) return;
+                    enregistrementEnCours = true;
                     final messageErreur = await fraisScolaires.addEntree(
                       montant: montant,
                       type: type,
@@ -1918,6 +2028,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                     );
 
                     if (messageErreur != null) {
+                      enregistrementEnCours = false;
                       erreur(messageErreur);
                       return;
                     }
@@ -2051,6 +2162,11 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    _raccourcisHistorique(
+                      dialogContext,
+                          () => setDialogState(() {}),
+                      depuisDepenses: false,
+                    ),
                     Wrap(
                       spacing: 6,
                       runSpacing: 4,

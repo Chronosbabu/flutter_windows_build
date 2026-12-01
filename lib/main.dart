@@ -5,14 +5,50 @@ import 'app_state.dart';
 import 'screens/school_home_screen.dart';
 import 'screens/recovery_screen.dart';
 import 'services/notifications_ecole.dart';
+import 'services/device_auth.dart';
+import 'package:http/http.dart' as http;
+import 'screens/approbation_connexion_dialog.dart';
 
 void main() {
+  // 🔐 Jeton d'appareil : ajouté automatiquement à toutes les requêtes
+  // vers le serveur (AuthHttpClient), sans toucher aux appels existants.
+  // Tout le démarrage se fait dans la zone runWithClient (Flutter doit
+  // être initialisé dans la même zone que runApp).
+  http.runWithClient(_demarrer, AuthHttpClient.new);
+}
+
+Future<void> _demarrer() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await DeviceAuth.instance.charger();
+  DeviceAuth.instance.surRevocation = _appareilDeconnecte;
   runApp(
     ChangeNotifierProvider(
       create: (_) => AppState(),
       child: const MyApp(),
     ),
   );
+}
+
+/// 🔐 Le promoteur (ou l'administrateur) a déconnecté cet ordinateur :
+/// on ferme la session et on revient à l'écran de connexion. Les données
+/// enregistrées sur l'ordinateur ne sont pas effacées.
+void _appareilDeconnecte() {
+  final ctx = navigateurPrincipal.currentContext;
+  if (ctx == null) return;
+  final appState = Provider.of<AppState>(ctx, listen: false);
+  final messager = ScaffoldMessenger.maybeOf(ctx);
+  appState.logout(serveur: false).then((_) {
+    navigateurPrincipal.currentState?.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const RecoveryScreen()),
+      (route) => false,
+    );
+    messager?.showSnackBar(const SnackBar(
+      content: Text('Cet ordinateur a été déconnecté par le promoteur. '
+          'Reconnectez-vous pour continuer.'),
+      backgroundColor: Colors.red,
+      duration: Duration(seconds: 8),
+    ));
+  });
 }
 
 class MyApp extends StatelessWidget {
@@ -264,6 +300,39 @@ class _MainHomeScreenState extends State<MainHomeScreen> {
   void initState() {
     super.initState();
     _rafraichirEtat();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _verifierAppareil());
+  }
+
+  // 🔐 Session ouverte avant cette version : cet ordinateur n'a pas encore
+  // de jeton d'appareil. On le demande une fois au démarrage (sans
+  // confirmation pendant la période de transition, avec confirmation par
+  // chiffre ensuite).
+  static bool _appareilVerifie = false;
+  Future<void> _verifierAppareil() async {
+    if (_appareilVerifie || DeviceAuth.instance.jeton != null) return;
+    _appareilVerifie = true;
+    final appState = Provider.of<AppState>(context, listen: false);
+    final code = appState.schoolCode;
+    final mdp = appState.backupPassword;
+    if (code == null || mdp == null || code.isEmpty || mdp.isEmpty) return;
+    final erreur = await obtenirJetonAppareil(context,
+        schoolCode: code, motDePasse: mdp, miseAJour: true);
+    if (erreur == null || !mounted) return;
+    if (erreur.contains('Connexion impossible')) {
+      _appareilVerifie = false; // pas d'internet : on réessaiera
+      return;
+    }
+    if (erreur.startsWith('Connexion refusée') ||
+        erreur.contains('Mot de passe incorrect')) {
+      await appState.logout(serveur: false);
+      if (!mounted) return;
+      Navigator.pushAndRemoveUntil(
+        context,
+        MaterialPageRoute(builder: (_) => const RecoveryScreen()),
+        (route) => false,
+      );
+    }
+    _snack('🔐 $erreur', color: Colors.red);
   }
 
   Future<void> _rafraichirEtat() async {

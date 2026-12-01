@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'services/device_auth.dart';
 
 class AppState extends ChangeNotifier {
   bool isDarkMode = false;
@@ -59,7 +60,10 @@ class AppState extends ChangeNotifier {
   // 'AppState'". Elle efface la session complète (code école, mot de
   // passe, nom d'école) à la fois en mémoire et dans SharedPreferences,
   // pour repartir sur RecoveryScreen totalement vierge.
-  Future<void> logout() async {
+  Future<void> logout({bool serveur = true}) async {
+    // 🔐 Retire aussi cet ordinateur de la liste des appareils connectés.
+    if (serveur) await DeviceAuth.instance.deconnecterServeur();
+    await DeviceAuth.instance.effacer();
     schoolCode = null;
     backupPassword = null;
     schoolName = "EduPay School RDC";

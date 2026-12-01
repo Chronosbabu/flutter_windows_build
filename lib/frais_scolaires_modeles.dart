@@ -607,6 +607,13 @@ class AutreFraisPaiement {
   // N'est écrit dans le JSON que s'il vaut vrai (anciennes sauvegardes
   // inchangées).
   bool saisieLibre;
+  // ⚡ NOUVEAU — nom, classe et section de l'élève AU MOMENT du paiement.
+  // Permet d'afficher qui a payé même si la fiche de l'élève a été supprimée
+  // définitivement plus tard (avant : « Élève introuvable »). Écrits dans le
+  // JSON seulement s'ils sont remplis (anciennes sauvegardes inchangées).
+  String eleveNom;
+  String eleveClasse;
+  String eleveSection;
 
   AutreFraisPaiement({
     required this.id,
@@ -621,6 +628,9 @@ class AutreFraisPaiement {
     this.trancheNumero = 0,
     this.trancheTotal = 0,
     this.saisieLibre = false,
+    this.eleveNom = '',
+    this.eleveClasse = '',
+    this.eleveSection = '',
   });
 
   factory AutreFraisPaiement.fromJson(Map<String, dynamic> json) =>
@@ -638,6 +648,9 @@ class AutreFraisPaiement {
         trancheNumero: (json['trancheNumero'] as num?)?.toInt() ?? 0,
         trancheTotal: (json['trancheTotal'] as num?)?.toInt() ?? 0,
         saisieLibre: json['saisieLibre'] == true,
+        eleveNom: json['eleveNom'] as String? ?? '',
+        eleveClasse: json['eleveClasse'] as String? ?? '',
+        eleveSection: json['eleveSection'] as String? ?? '',
       );
 
   Map<String, dynamic> toJson() => {
@@ -653,6 +666,9 @@ class AutreFraisPaiement {
     'trancheNumero': trancheNumero,
     'trancheTotal': trancheTotal,
     if (saisieLibre) 'saisieLibre': true,
+    if (eleveNom.isNotEmpty) 'eleveNom': eleveNom,
+    if (eleveClasse.isNotEmpty) 'eleveClasse': eleveClasse,
+    if (eleveSection.isNotEmpty) 'eleveSection': eleveSection,
   };
 
   String get dateFormatee {

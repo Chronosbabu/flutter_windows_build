@@ -3262,11 +3262,15 @@ extension FraisScolairesRapports on FraisScolaires {
     final List<Map<String, dynamic>> entrees = [];
     double total = 0;
     final Map<String, Eleve> elevesDistincts = {};
+    // ⚡ Paiements dont l'élève n'a plus de fiche dans la machine.
+    int nbSansFiche = 0;
+    double montantSansFiche = 0;
 
     for (final p in paiements) {
       final Eleve? eleve = chercherEleve(p.eleveId);
-      final section = eleve?.section ?? '';
-      final classe  = eleve?.classe  ?? '';
+      // Sans fiche : section/classe gardées dans le paiement (si connues).
+      final section = eleve?.section ?? p.eleveSection;
+      final classe  = eleve?.classe  ?? p.eleveClasse;
       if (sectionFilter != null && section != sectionFilter) continue;
       if (classFilter != null && classe != classFilter) continue;
 
@@ -3280,6 +3284,9 @@ extension FraisScolairesRapports on FraisScolaires {
       total += p.montant;
       if (eleve != null) {
         elevesDistincts[eleve.id] = eleve;
+      } else {
+        nbSansFiche++;
+        montantSansFiche += p.montant;
       }
     }
 
@@ -3327,13 +3334,15 @@ extension FraisScolairesRapports on FraisScolaires {
       final String tranche = en['tranche'] as String;
       String nomEleve;
       if (eleve == null) {
-        nomEleve = "Élève introuvable";
+        nomEleve = nomAffichePaiementAutreFrais(p);
       } else {
         nomEleve = "${eleve.nom} ${eleve.postNom} ${eleve.prenom}";
         if (_estEleveArchive(eleve)) nomEleve += " (supprimé)";
       }
       rows.add([
-        (eleve != null && eleve.id.isNotEmpty) ? eleve.id : 'N/A',
+        (eleve != null && eleve.id.isNotEmpty)
+            ? eleve.id
+            : (p.eleveId.trim().isNotEmpty ? p.eleveId : 'N/A'),
         nomEleve,
         section.isEmpty ? '-' : section,
         classe.isEmpty ? '-' : classe,
@@ -3872,6 +3881,23 @@ extension FraisScolairesRapports on FraisScolaires {
                   "Nombre de paiements : ${rows.length}",
                   style: const pw.TextStyle(fontSize: 11),
                 ),
+                if (nbSansFiche > 0) ...[
+                  pw.SizedBox(height: 4),
+                  pw.Text(
+                    "ATTENTION : dont ${montantSansFiche.toStringAsFixed(0)} FC "
+                        "($nbSansFiche paiement(s)) d'élève(s) dont la fiche "
+                        "n'existe plus dans la machine (supprimée "
+                        "définitivement). Payés par les élèves présents : "
+                        "${(total - montantSansFiche).toStringAsFixed(0)} FC. "
+                        "À vérifier dans Autres frais > « Paiements sans "
+                        "élève ».",
+                    style: pw.TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: pw.FontWeight.bold,
+                      color: PdfColors.red800,
+                    ),
+                  ),
+                ],
                 if (modeFusion) ...[
                   pw.SizedBox(height: 2),
                   pw.Text(
