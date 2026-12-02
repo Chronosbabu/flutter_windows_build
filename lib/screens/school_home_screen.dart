@@ -383,6 +383,8 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
   @override
   Widget build(BuildContext context) {
     final appState = Provider.of<AppState>(context);
+    // Mode « Communication seulement » : paiements et frais masqués.
+    final comm = appState.communicationSeulement;
 
     if (_initialLoadDone &&
         appState.schoolCode != null &&
@@ -509,10 +511,11 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     Text(
                       'Élèves : ${fraisScolaires.currentData.eleves.length}',
                     ),
-                    Text(
-                      'Total Collecté : '
-                          '${fraisScolaires.getYearTotalCollected().toStringAsFixed(0)} FC',
-                    ),
+                    if (!comm)
+                      Text(
+                        'Total Collecté : '
+                            '${fraisScolaires.getYearTotalCollected().toStringAsFixed(0)} FC',
+                      ),
                   ],
                 ),
               ),
@@ -539,6 +542,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     ),
                   ),
                 ),
+                if (!comm)
                 _buildCard(
                   Icons.payment,
                   "Paiements",
@@ -552,6 +556,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                 ),
                 // ⚡ NOUVEAU — Autres Frais de Paiement (éphémères, ex:
                 // Frais de l'État, Frais d'Aide...).
+                if (!comm)
                 _buildCard(
                   Icons.request_page,
                   "Autres Frais",
@@ -577,6 +582,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                 // ⚡ CORRIGÉ — ouvre désormais une vraie page dédiée
                 // (ReportGenerationScreen) au lieu d'une boîte de
                 // dialogue, avec gestion des signataires du rapport.
+                if (!comm)
                 _buildCard(
                   Icons.picture_as_pdf,
                   "Rapport PDF",
@@ -588,6 +594,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     ),
                   ),
                 ),
+                if (!comm)
                 _buildCard(
                   Icons.share,
                   "Répartition",
@@ -610,6 +617,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     ),
                   ),
                 ),
+                if (!comm)
                 _buildCard(
                   Icons.receipt_long,
                   "Historique Reçus",
@@ -623,6 +631,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                 ),
                 // ⚡ NOUVEAU — choix du format des reçus (grand format,
                 // classique compact ou personnalisé) + infos de l'élève.
+                if (!comm)
                 _buildCard(
                   Icons.tune,
                   "Mise en forme reçus",
@@ -634,6 +643,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     ),
                   ),
                 ),
+                if (!comm)
                 _buildCard(
                   Icons.fact_check,
                   "Liste En Ordre",
@@ -647,6 +657,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                 ),
                 // ⚡ NOUVEAU — retenues personnalisables sur chaque paiement,
                 // prélevées avant le calcul des pourcentages.
+                if (!comm)
                 _buildCard(
                   Icons.content_cut,
                   "Retenues",

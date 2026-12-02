@@ -17,7 +17,7 @@ const String _serverUrl = 'https://jsinf.onrender.com';
 
 // ⚡⚡ Les 4 types d'accès qu'une clé peut porter. Chaque type
 // correspond à un écran différent côté application sous-utilisateur.
-enum KeyAccessType { paiement, discipline, inscription, autresFrais }
+enum KeyAccessType { paiement, discipline, inscription, autresFrais, messages }
 
 extension KeyAccessTypeX on KeyAccessType {
   // Code envoyé au serveur (doit correspondre à KEY_TYPES côté Python
@@ -32,6 +32,8 @@ extension KeyAccessTypeX on KeyAccessType {
         return 'INSC';
       case KeyAccessType.autresFrais:
         return 'AFR';
+      case KeyAccessType.messages:
+        return 'MSG';
     }
   }
 
@@ -40,11 +42,13 @@ extension KeyAccessTypeX on KeyAccessType {
       case KeyAccessType.paiement:
         return 'Paiement des frais scolaires';
       case KeyAccessType.discipline:
-        return 'Discipline (absences, convocations, communiqués)';
+        return 'Discipline (absences + messagerie des parents)';
       case KeyAccessType.inscription:
         return 'Inscription des élèves';
       case KeyAccessType.autresFrais:
         return 'Paiement des autres frais';
+      case KeyAccessType.messages:
+        return 'Messagerie des parents (envoyer et recevoir)';
     }
   }
 
@@ -58,6 +62,8 @@ extension KeyAccessTypeX on KeyAccessType {
         return Icons.person_add;
       case KeyAccessType.autresFrais:
         return Icons.receipt_long;
+      case KeyAccessType.messages:
+        return Icons.forum;
     }
   }
 }
@@ -1267,6 +1273,18 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
     final int totalPendingCount =
         pendingPayments.length + pendingRegistrations.length + pendingAutresFrais.length;
     final bool generateButtonBusy = isGeneratingKey || isAutoBackingUp;
+    // Mode « Communication seulement » : pas de clés de paiement.
+    final bool comm = context.watch<AppState>().communicationSeulement;
+    final List<KeyAccessType> typesDisponibles = comm
+        ? const [
+            KeyAccessType.messages,
+            KeyAccessType.discipline,
+            KeyAccessType.inscription,
+          ]
+        : KeyAccessType.values;
+    if (!typesDisponibles.contains(selectedKeyType)) {
+      selectedKeyType = KeyAccessType.messages;
+    }
 
     return Scaffold(
       appBar: AppBar(
@@ -1426,7 +1444,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
-                        children: KeyAccessType.values.map((type) {
+                        children: typesDisponibles.map((type) {
                           final bool isSelected = selectedKeyType == type;
                           return ChoiceChip(
                             avatar: Icon(type.icon,
@@ -1817,6 +1835,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
               // bouton (paiements / inscriptions / autres frais).
               Row(
                 children: [
+                  if (!comm) ...[
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: Icon(Icons.payments,
@@ -1830,6 +1849,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
+                  ],
                   Expanded(
                     child: OutlinedButton.icon(
                       icon: Icon(Icons.person_add,
@@ -1842,6 +1862,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           : _showPendingRegistrationsDialog,
                     ),
                   ),
+                  if (!comm) ...[
                   const SizedBox(width: 8),
                   Expanded(
                     child: OutlinedButton.icon(
@@ -1855,6 +1876,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                           : _showPendingAutresFraisDialog,
                     ),
                   ),
+                  ],
                 ],
               ),
               const SizedBox(height: 30),

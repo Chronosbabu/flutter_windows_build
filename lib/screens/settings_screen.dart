@@ -3685,6 +3685,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               value: appState.isDarkMode,
               onChanged: (_) => appState.toggleTheme(),
             ),
+            // Mode « Communication seulement » : pour les écoles qui
+            // n'utilisent que la communication avec les parents.
+            SwitchListTile(
+              secondary: const Icon(Icons.forum),
+              title: const Text("Communication seulement"),
+              subtitle: const Text(
+                  "Masque les paiements et les frais : l'école n'utilise que "
+                  "les élèves, la discipline, la messagerie des parents et "
+                  "les clés d'accès."),
+              value: appState.communicationSeulement,
+              onChanged: (v) async {
+                if (!await _verifyBackupPassword()) return;
+                await appState.setCommunicationSeulement(v);
+              },
+            ),
             const Divider(),
             const SizedBox(height: 8),
             ElevatedButton.icon(

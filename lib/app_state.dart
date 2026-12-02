@@ -8,6 +8,11 @@ class AppState extends ChangeNotifier {
   String? schoolCode;
   String? backupPassword;
 
+  /// Mode « Communication seulement » : l'école n'utilise que la
+  /// communication avec les parents (élèves, discipline, messagerie,
+  /// clés d'accès). Les écrans de paiement et de frais sont masqués.
+  bool communicationSeulement = false;
+
   bool initialized = false;
 
   AppState() {
@@ -20,6 +25,7 @@ class AppState extends ChangeNotifier {
     schoolName = prefs.getString('schoolName') ?? "EduPay School RDC";
     schoolCode = prefs.getString('schoolCode');
     backupPassword = prefs.getString('backupPassword');
+    communicationSeulement = prefs.getBool('communicationSeulement') ?? false;
     initialized = true;
     notifyListeners();
   }
@@ -28,6 +34,13 @@ class AppState extends ChangeNotifier {
     isDarkMode = !isDarkMode;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('isDarkMode', isDarkMode);
+    notifyListeners();
+  }
+
+  Future<void> setCommunicationSeulement(bool value) async {
+    communicationSeulement = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('communicationSeulement', value);
     notifyListeners();
   }
 
