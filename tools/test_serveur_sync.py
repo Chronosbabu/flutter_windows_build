@@ -13,6 +13,7 @@ Tests de la correction serveur de la synchronisation (étape 2).
 Lancement (Flask requis, par exemple dans un environnement virtuel) :
   python3 tools/test_serveur_sync.py
 """
+import datetime
 import json
 import os
 import shutil
@@ -381,6 +382,234 @@ class TestSyncPaiements(unittest.TestCase):
         self.assertGreater(payment_sync.get_payment_version(CODE, 'E2'), 0)
         self.assertEqual(payment_sync.get_payment_version(CODE, 'E1'), v1_avant,
                          'élève non modifié : version inchangée')
+
+
+# ======================================================================
+# AUTRES FRAIS (par tranches et par mois) envoyés en temps réel
+# ======================================================================
+AUJOURDHUI = datetime.date.today().isoformat() + 'T10:00:00.000'
+
+FRAIS_TRANCHES = {
+    'id': 'AF_EXAM', 'nom': "Frais d'examen", 'montant': 30000,
+    'scope': 'all',
+    'tranchesParCle': {'ALL': [
+        {'id': 'TR1', 'nom': 'Tranche 1', 'montant': 10000},
+        {'id': 'TR2', 'nom': 'Tranche 2', 'montant': 10000},
+        {'id': 'TR3', 'nom': 'Tranche 3', 'montant': 10000},
+    ]},
+}
+FRAIS_MOIS = {
+    'id': 'AF_TRANSPORT', 'nom': 'Transport', 'montant': 10000,
+    'scope': 'all',
+    'tranchesParCle': {'ALL': [
+        {'id': 'M1', 'nom': 'Septembre', 'mois': 'Septembre', 'montant': 5000},
+        {'id': 'M2', 'nom': 'Octobre', 'mois': 'Octobre', 'montant': 5000},
+    ]},
+}
+
+
+def paf(i, frais, eleve_id, montant, tranche=None, num=0, tot=0,
+        date=AUJOURDHUI):
+    p = {'id': i, 'autreFraisId': frais['id'], 'autreFraisNom': frais['nom'],
+         'eleveId': eleve_id, 'montant': montant, 'date': date,
+         'enregistrePar': 'Direction', 'trancheId': '', 'trancheNom': '',
+         'trancheNumero': num, 'trancheTotal': tot}
+    if tranche:
+        p['trancheId'], p['trancheNom'] = tranche['id'], tranche['nom']
+    return p
+
+
+class TestSyncAutresFrais(TestSyncPaiements.__bases__[0]):
+    """Mêmes outils que TestSyncPaiements, sans relancer ses tests."""
+    setUp = TestSyncPaiements.setUp
+    ecrire = TestSyncPaiements.ecrire
+    lire = TestSyncPaiements.lire
+    octets = TestSyncPaiements.octets
+    envoyer = TestSyncPaiements.envoyer
+    snap = TestSyncPaiements.snap
+    eleve_serveur = TestSyncPaiements.eleve_serveur
+
+    def avec_frais(self, annules=()):
+        d = self.lire()
+        d['autresFrais'] = [FRAIS_TRANCHES, FRAIS_MOIS]
+        d['autresFraisPaiementsByYear'] = {ANNEE: [
+            paf('P_ANCIEN', FRAIS_TRANCHES, 'E1', 10000,
+                FRAIS_TRANCHES['tranchesParCle']['ALL'][0], 1, 3,
+                date='2026-10-01T09:00:00.000')]}
+        d['paiementsAutresFraisAnnules'] = list(annules)
+        self.ecrire(d)
+
+    def snap_afr(self, eleve_id, nom, paiements, txs=None):
+        s = self.snap(eleve_id, nom, txs if txs is not None else
+                      [tx('T1', '2026-11-17', 3000)] if eleve_id == 'E1'
+                      else [])
+        s['autres_frais_annee'] = ANNEE
+        s['autres_frais_paiements'] = paiements
+        return s
+
+    def paiements_serveur(self):
+        return self.lire()['autresFraisPaiementsByYear'][ANNEE]
+
+    def messages_notifies(self):
+        """Messages de paiement réellement enregistrés pour les parents
+        (ceux qui partent en notification), dans l'ordre."""
+        store = serveur._read_messages_store()
+        return [m.get('message', '') for m in store.get(CODE.lower(), [])
+                if m.get('type') == 'payment']
+
+    def historique_parent(self, eleve_id):
+        r = self.client.get('/parent/get_payment_history',
+                            query_string={'school_code': CODE,
+                                          'student_id': eleve_id})
+        self.assertEqual(r.status_code, 200, r.get_json())
+        return {f['id']: f for f in r.get_json()['autres_frais']}
+
+    # -- par tranches --
+    def test_tranche_ajoutee_notifiee_et_visible_parent(self):
+        self.avec_frais()
+        rev = self.lire()['_revision']
+        t2 = FRAIS_TRANCHES['tranchesParCle']['ALL'][1]
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_ANCIEN', FRAIS_TRANCHES, 'E1', 10000),
+            paf('P_T2', FRAIS_TRANCHES, 'E1', 10000, t2, 2, 3)])])
+        self.assertEqual(code, 200)
+        self.assertEqual(rep['changed'], 1)
+        ids = [p['id'] for p in self.paiements_serveur()]
+        self.assertEqual(ids, ['P_ANCIEN', 'P_T2'], 'ajout seulement')
+        self.assertEqual(self.lire()['_revision'], rev + 1)
+        msgs = self.messages_notifies()
+        self.assertEqual(len(msgs), 1)
+        self.assertIn('10 000 FC', msgs[0])
+        self.assertIn("Frais d'examen", msgs[0])
+        self.assertIn('Tranche 2, 2/3', msgs[0])
+        self.assertGreater(payment_sync.get_payment_version(CODE, 'E1'), 0)
+        f = self.historique_parent('E1')['AF_EXAM']
+        self.assertEqual(f['paye'], 20000)
+        self.assertEqual(f['reste'], 10000)
+        self.assertEqual([t['etat'] for t in f['tranches']],
+                         ['payee', 'payee', 'non_payee'])
+
+    def test_paiement_partiel_de_tranche(self):
+        self.avec_frais()
+        t2 = FRAIS_TRANCHES['tranchesParCle']['ALL'][1]
+        self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_PART', FRAIS_TRANCHES, 'E1', 4000, t2, 2, 3)])])
+        f = self.historique_parent('E1')['AF_EXAM']
+        self.assertEqual(f['paye'], 14000)
+        self.assertEqual([t['etat'] for t in f['tranches']],
+                         ['payee', 'partielle', 'non_payee'])
+
+    # -- par mois --
+    def test_frais_par_mois(self):
+        self.avec_frais()
+        sept = FRAIS_MOIS['tranchesParCle']['ALL'][0]
+        code, rep = self.envoyer([self.snap_afr('E2', 'MUKENDI', [
+            paf('P_SEPT', FRAIS_MOIS, 'E2', 5000, sept, 1, 2)])])
+        self.assertEqual(rep['changed'], 1)
+        msgs = self.messages_notifies()
+        self.assertEqual(len(msgs), 1)
+        self.assertIn('Transport', msgs[0])
+        self.assertIn('Septembre', msgs[0])
+        f = self.historique_parent('E2')['AF_TRANSPORT']
+        self.assertEqual(f['paye'], 5000)
+        self.assertEqual(f['reste'], 5000)
+        self.assertEqual([t['etat'] for t in f['tranches']],
+                         ['payee', 'non_payee'])
+
+    # -- sécurité --
+    def test_envoi_repete_idempotent(self):
+        self.avec_frais()
+        t2 = FRAIS_TRANCHES['tranchesParCle']['ALL'][1]
+        s = self.snap_afr('E1', 'KABILA', [
+            paf('P_T2', FRAIS_TRANCHES, 'E1', 10000, t2, 2, 3)])
+        self.envoyer([s])
+        self.assertEqual(len(self.messages_notifies()), 1)
+        avant = self.octets()
+        code, rep = self.envoyer([s])
+        self.assertEqual(rep['changed'], 0)
+        self.assertEqual(self.octets(), avant, 'rien de réécrit')
+        self.assertEqual(len(self.messages_notifies()), 1,
+                         'pas de 2e message')
+        self.assertEqual(
+            [p['id'] for p in self.paiements_serveur()].count('P_T2'), 1,
+            'jamais en double')
+
+    def test_ordinateur_en_retard_ne_supprime_rien(self):
+        self.avec_frais()
+        avant = self.octets()
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [])])
+        self.assertEqual(rep['changed'], 0)
+        self.assertEqual(self.octets(), avant)
+
+    def test_paiement_annule_jamais_reajoute(self):
+        self.avec_frais(annules=['P_ANNULE'])
+        avant = self.octets()
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_ANNULE', FRAIS_TRANCHES, 'E1', 10000)])])
+        self.assertEqual(rep['changed'], 0)
+        self.assertEqual(self.octets(), avant)
+
+    def test_paiement_d_un_autre_eleve_ignore(self):
+        self.avec_frais()
+        avant = self.octets()
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_E2', FRAIS_TRANCHES, 'E2', 10000)])])
+        self.assertEqual(rep['changed'], 0)
+        self.assertEqual(self.octets(), avant)
+
+    def test_montant_invalide_ignore(self):
+        self.avec_frais()
+        avant = self.octets()
+        self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_ZERO', FRAIS_TRANCHES, 'E1', 0),
+            paf('P_NEG', FRAIS_TRANCHES, 'E1', -500),
+            paf('P_TXT', FRAIS_TRANCHES, 'E1', 'abc')])])
+        self.assertEqual(self.octets(), avant)
+
+    def test_sans_mot_de_passe_rien_ecrit(self):
+        self.avec_frais()
+        avant = self.octets()
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_X', FRAIS_TRANCHES, 'E1', 10000)])], password='faux')
+        self.assertTrue(rep['auth_refused'])
+        self.assertEqual(self.octets(), avant)
+
+    def test_ancien_paiement_ajoute_sans_message(self):
+        self.avec_frais()
+        code, rep = self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_VIEUX', FRAIS_TRANCHES, 'E1', 10000,
+                date='2026-09-01T09:00:00.000')])])
+        self.assertEqual(rep['changed'], 1)
+        self.assertIn('P_VIEUX', [p['id'] for p in self.paiements_serveur()])
+        self.assertEqual(self.messages_notifies(), [])
+
+    def test_minerval_et_autres_frais_ensemble(self):
+        self.avec_frais()
+        t2 = FRAIS_TRANCHES['tranchesParCle']['ALL'][1]
+        code, rep = self.envoyer([self.snap_afr(
+            'E1', 'KABILA',
+            [paf('P_T2', FRAIS_TRANCHES, 'E1', 10000, t2, 2, 3)],
+            txs=[tx('T1', '2026-11-17', 3000),
+                 tx('T2', datetime.date.today().isoformat(), 2000,
+                    'Octobre')])])
+        self.assertEqual(rep['changed'], 1)
+        e = self.eleve_serveur('E1')
+        self.assertEqual([t['id'] for t in e['transactions']], ['T1', 'T2'])
+        self.assertEqual(len(self.messages_notifies()), 2)
+
+    def test_sauvegarde_en_retard_refusee_apres_envoi(self):
+        """Un autre ordinateur qui sauvegarde avec l'ancienne révision est
+        refusé : le paiement d'autres frais envoyé n'est pas écrasé."""
+        self.avec_frais()
+        ancienne = self.lire()
+        rev = ancienne['_revision']
+        self.envoyer([self.snap_afr('E1', 'KABILA', [
+            paf('P_T2', FRAIS_TRANCHES, 'E1', 10000)])])
+        ancienne.pop('_revision')
+        r = self.client.post('/backup', json={
+            'school_code': CODE, 'data': ancienne, 'base_revision': rev})
+        self.assertEqual(r.status_code, 409)
+        self.assertIn('P_T2', [p['id'] for p in self.paiements_serveur()])
 
 
 if __name__ == '__main__':

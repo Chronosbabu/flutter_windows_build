@@ -1,5 +1,6 @@
-// Étape 1 de la correction de la synchronisation : l'envoi automatique des
-// paiements (ParentSyncService -> /school/sync_student_payments) est coupé.
+// Envoi automatique des paiements (ParentSyncService ->
+// /school/sync_student_payments) : coupé le 2026-11-24 (étape 1), réactivé
+// le 2026-12-04 après la correction du serveur (étape 2).
 // Aucun appel réseau réel : un faux client HTTP compte les requêtes.
 import 'dart:io';
 
@@ -21,15 +22,11 @@ void main() {
       const MethodChannel('plugins.flutter.io/path_provider'),
           (MethodCall call) async => dir);
 
-  test("l'envoi automatique est coupé : aucune requête, file effacée",
+  test("l'envoi automatique est actif : le paiement part au serveur",
       () async {
-    expect(ParentSyncService.envoiAutomatiqueActif, isFalse);
+    expect(ParentSyncService.envoiAutomatiqueActif, isTrue);
 
-    // Une ancienne file d'attente (version précédente de l'application).
-    SharedPreferences.setMockInitialValues({
-      'parent_sync_queue_v1': '{"E1":3}',
-      'parent_sync_fp_v1': '{"E1":"Septembre=1000.00;#1#1000.00"}',
-    });
+    SharedPreferences.setMockInitialValues({});
 
     final fs = FraisScolaires()..schoolCode = 'TESTECOLE';
     final e = Eleve(
@@ -53,18 +50,20 @@ void main() {
       await s.attach(fs, password: 'x');
       fs.handlePayment(e, 'Septembre', 5000);
       await s.markDirty(e);
-      await s.markDirtyMany([e]);
       await s.flush();
       // Laisse passer un éventuel minuteur (anti-rebond 800 ms).
       await Future<void>.delayed(const Duration(milliseconds: 900));
       expect(s.stuckCount.value, 0);
     }, () => client);
 
-    expect(requetes, isEmpty,
-        reason: 'aucune fiche ne doit partir vers le serveur');
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getString('parent_sync_queue_v1'), isNull,
-        reason: "l'ancienne file d'attente est effacée");
-    expect(prefs.getString('parent_sync_fp_v1'), isNull);
+    final syncs = requetes
+        .where((r) => r.url.path == '/school/sync_student_payments')
+        .toList();
+    expect(syncs, isNotEmpty,
+        reason: 'le paiement doit partir vers le serveur');
+    final body = syncs.first.body;
+    expect(body, contains('"school_code":"TESTECOLE"'));
+    expect(body, contains('"password":"x"'));
+    expect(body, contains('"id":"E1"'));
   });
 }

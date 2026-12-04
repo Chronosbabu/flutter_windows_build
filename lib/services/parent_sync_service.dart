@@ -35,11 +35,18 @@ class ParentSyncService {
   // ⚠️ Conséquence : les parents ne reçoivent plus de notification de
   // paiement en temps réel. Repasser à true SEULEMENT après la correction du
   // serveur.
-  static const bool envoiAutomatiqueActif = false;
+  // ✅ 2026-12-04 : RÉACTIVÉ. Le serveur est corrigé depuis le 2026-11-24
+  // (payment_sync.py : fusion SANS suppression, révision +1, mot de passe
+  // obligatoire, paiements annulés jamais réajoutés ; tests
+  // tools/test_serveur_sync.py). Les parents reçoivent de nouveau la
+  // confirmation de paiement et le montant à jour en temps réel.
+  static const bool envoiAutomatiqueActif = true;
 
   static const String _serverUrl = 'https://jsinf.onrender.com';
   static const String _kQueue = 'parent_sync_queue_v1';
-  static const String _kFingerprints = 'parent_sync_fp_v1';
+  // v2 : l'empreinte inclut les AUTRES FRAIS (nouvelle clé : le premier
+  // passage mémorise l'état sans tout renvoyer).
+  static const String _kFingerprints = 'parent_sync_fp_v2';
   static const int _batchSize = 15;
 
   /// Nombre d'élèves bloqués en attente (0 = tout est envoyé). Sert au
@@ -202,7 +209,28 @@ class ParentSyncService {
       if (a is num) sum += a.toDouble();
     }
     b.write('#${e.transactions.length}#${sum.toStringAsFixed(2)}');
+    // Autres frais de l'élève (année en cours, paiements non annulés)
+    final afr = _autresFraisPaiements(e);
+    double afrSum = 0;
+    for (final p in afr) {
+      afrSum += p.montant;
+    }
+    b.write('#AF${afr.length}#${afrSum.toStringAsFixed(2)}');
     return b.toString();
+  }
+
+  /// Paiements des AUTRES FRAIS de l'élève pour l'année en cours (sans les
+  /// paiements annulés).
+  List<AutreFraisPaiement> _autresFraisPaiements(Eleve e) {
+    final fs = _fs;
+    if (fs == null) return const [];
+    final id = e.id.trim().toUpperCase();
+    return (fs.autresFraisPaiementsByYear[fs.currentYear] ??
+            const <AutreFraisPaiement>[])
+        .where((p) =>
+            p.eleveId.trim().toUpperCase() == id &&
+            !fs.paiementsAutresFraisAnnules.contains(p.id))
+        .toList();
   }
 
   Future<void> _scan() async {
@@ -221,7 +249,11 @@ class ParentSyncService {
       _fp[id] = fp;
       fpChanged = true;
       if (!_hasBaseline) continue; // premier passage : on mémorise seulement
-      if (old == null && e.transactions.isEmpty) continue; // nouvel élève vide
+      if (old == null &&
+          e.transactions.isEmpty &&
+          _autresFraisPaiements(e).isEmpty) {
+        continue; // nouvel élève vide
+      }
       _dirty[id] = (_dirty[id] ?? 0) + 1;
       queueChanged = true;
     }
@@ -257,6 +289,11 @@ class ParentSyncService {
       'section': e.section,
       'paid': paid,
       'transactions': txs,
+      // 💸 Autres frais : le serveur AJOUTE les paiements qu'il ne connaît
+      // pas (jamais de suppression), puis prévient le parent.
+      'autres_frais_annee': _fs?.currentYear ?? '',
+      'autres_frais_paiements':
+          _autresFraisPaiements(e).map((p) => p.toJson()).toList(),
     };
   }
 

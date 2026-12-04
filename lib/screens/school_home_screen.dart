@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../frais_scolaires.dart';
 import '../app_state.dart';
 import '../services/epson_printer_service.dart';
+import '../services/parent_sync_service.dart';
 import 'enregistrer_eleve_screen.dart';
 import 'paiement_eleve_screen.dart';
 import 'repartition_screen.dart';
@@ -212,6 +213,11 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
 
     _initialLoadDone = true;
     if (mounted) setState(() {});
+    // 💸 Paiements → parents en temps réel (minerval ET autres frais), quelle
+    // que soit la page ouverte (avant : seulement après avoir ouvert la page
+    // des paiements).
+    unawaited(ParentSyncService.instance
+        .attach(fraisScolaires, password: appState.backupPassword));
     _refreshParentUnread();
     // ⚡ NOUVEAU — notifications (après le chargement des données)
     _demarrerNotifications();

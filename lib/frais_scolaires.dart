@@ -1,5 +1,6 @@
 library frais_scolaires;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -12,6 +13,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'models.dart';
 import 'services/epson_printer_service.dart';
+import 'services/parent_sync_service.dart';
 import 'dart:math';
 import 'package:crypto/crypto.dart';
 
@@ -3204,6 +3206,9 @@ class FraisScolaires {
         .putIfAbsent(currentYear, () => [])
         .add(paiement);
     await saveData();
+    // 💸 Envoi immédiat au serveur : le parent reçoit la confirmation et
+    // voit le montant à jour sans attendre « Sauvegarder ».
+    unawaited(ParentSyncService.instance.markDirtyIds([eleve.id]));
     return paiement;
   }
 
