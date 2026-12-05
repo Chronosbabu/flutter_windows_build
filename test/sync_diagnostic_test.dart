@@ -1884,4 +1884,75 @@ void main() {
     expect((await sauvegarder(fsA))['success'], isTrue);
     expect((await synchroniser(await b.ouvrir()))['success'], isTrue);
   });
+
+  test("RT-1. élèves retirés : l'argent de l'autre école ne reste plus "
+      'dans les totaux (archive comprise), sur tous les ordinateurs',
+      () async {
+    await departCommun();
+    await melangerDepuisA();
+    var fsB = await b.ouvrir();
+    expect((await synchroniser(fsB))['success'], isTrue);
+    await payer(fsB, eleveParNom(fsB, 'KABILA'), 7000);
+
+    // 1er nettoyage (archive) : le total affiché reste faux (cas réel).
+    final serv = serveur.ecoles[kCode.toLowerCase()]!;
+    final la = (((serv['elevesSupprimesData'] ??= {'eleves': []}) as Map)
+        ['eleves'] ??= []) as List;
+    final idsAutre = <String>[];
+    for (final y in (serv['history'] as Map).values) {
+      final el = (y as Map)['eleves'] as List;
+      for (final e in el) {
+        if ('${(e as Map)['id']}'.startsWith('CSSF')) {
+          la.add(e);
+          idsAutre.add('${e['id']}');
+        }
+      }
+      el.removeWhere((e) => '${(e as Map)['id']}'.startsWith('CSSF'));
+    }
+    serv['_revision'] = (serv['_revision'] as int) + 1;
+    fsB = await b.ouvrir();
+    await synchroniser(fsB); // alarme : « Garder »
+    fsB = await b.ouvrir();
+    expect((await sauvegarder(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 4);
+    expect(fsB.getYearTotalCollected(), greaterThan(7000),
+        reason: "l'archive compte encore l'argent de l'autre école");
+
+    // 2e nettoyage : liste des élèves retirés, archive vidée.
+    final serv2 = serveur.ecoles[kCode.toLowerCase()]!;
+    final la2 = (serv2['elevesSupprimesData'] as Map)['eleves'] as List;
+    expect(la2.where((e) => '${(e as Map)['id']}'.startsWith('CSSF')),
+        isNotEmpty);
+    la2.removeWhere((e) => idsAutre.contains('${(e as Map)['id']}'));
+    serv2['elevesRetiresIds'] = idsAutre;
+    serv2['_revision'] = (serv2['_revision'] as int) + 1;
+
+    fsB = await b.ouvrir();
+    final r = await synchroniser(fsB);
+    expect(r['success'], isTrue, reason: '$r');
+    expect(fsB.getYearTotalCollected(), 7000);
+    expect(fsB.elevesSupprimesData.eleves
+        .where((e) => e.id.startsWith('CSSF')), isEmpty);
+    expect(totalArgent(fsB), 7000);
+    // Le serveur ne reçoit plus l'archive de l'autre école.
+    expect(((serveur.ecoles[kCode.toLowerCase()]!['elevesSupprimesData']
+                as Map)['eleves'] as List)
+        .where((e) => '${(e as Map)['id']}'.startsWith('CSSF')), isEmpty);
+    // Après redémarrage, toujours juste.
+    fsB = await b.ouvrir();
+    expect(fsB.getYearTotalCollected(), 7000);
+
+    // L'ordinateur A (encore mélangé, sans archive) se nettoie aussi.
+    var fsA = await a.ouvrir();
+    final ra = await synchroniser(fsA);
+    if (ra['code'] == 'ANOMALIE_FUSION') {
+      fsA = await a.ouvrir();
+      expect((await sauvegarder(fsA))['success'], isTrue);
+    } else {
+      expect(ra['success'], isTrue, reason: '$ra');
+    }
+    expect(fsA.currentData.eleves.length, 4);
+    expect(fsA.getYearTotalCollected(), 7000);
+    expect(elevesServeur(), 4);
+  });
 }

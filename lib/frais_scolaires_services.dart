@@ -755,6 +755,7 @@ extension FraisScolairesServices on FraisScolaires {
             MapEntry(key, value.map((p) => p.toJson()).toList()),
       ),
       'paiementsAutresFraisAnnules': paiementsAutresFraisAnnules.toList(),
+      'elevesRetiresIds': elevesRetiresIds.toList(),
       'autresFraisSupprimesIds': autresFraisSupprimesIds.toList(),
       'autresFraisAdministrations':
       autresFraisAdministrations.map((a) => a.toJson()).toList(),
@@ -1262,6 +1263,40 @@ extension FraisScolairesServices on FraisScolaires {
     return out;
   }
 
+  /// 🔐 Efface complètement les élèves de [elevesRetiresIds] : de toutes
+  /// les années, de l'archive des élèves supprimés, et leurs paiements
+  /// « autres frais » (annulés). Leur argent n'est plus compté nulle part.
+  /// Retourne vrai si quelque chose a changé (ne sauvegarde pas).
+  bool purgerElevesRetires() {
+    if (elevesRetiresIds.isEmpty) return false;
+    bool change = false;
+    bool retire(Eleve e) => elevesRetiresIds.contains(e.id);
+    for (final y in history.values) {
+      final avant = y.eleves.length;
+      y.eleves.removeWhere(retire);
+      if (y.eleves.length != avant) change = true;
+    }
+    if (!identical(currentData, history[currentYear])) {
+      final avant = currentData.eleves.length;
+      currentData.eleves.removeWhere(retire);
+      if (currentData.eleves.length != avant) change = true;
+    }
+    final avantArchive = elevesSupprimesData.eleves.length;
+    elevesSupprimesData.eleves.removeWhere(retire);
+    if (elevesSupprimesData.eleves.length != avantArchive) change = true;
+    for (final liste in autresFraisPaiementsByYear.values) {
+      for (final p in liste) {
+        if (elevesRetiresIds.contains(p.eleveId)) {
+          paiementsAutresFraisAnnules.add(p.id);
+        }
+      }
+      final avant = liste.length;
+      liste.removeWhere((p) => elevesRetiresIds.contains(p.eleveId));
+      if (liste.length != avant) change = true;
+    }
+    return change;
+  }
+
   /// 🔐 Hausse d'élèves au-delà de laquelle on bloque et on demande de
   /// vérifier : au moins 50 élèves ET plus d'un quart de la référence.
   static num seuilHausseEleves(num reference) {
@@ -1583,6 +1618,7 @@ extension FraisScolairesServices on FraisScolaires {
     autresFrais = [];
     autresFraisPaiementsByYear = {};
     paiementsAutresFraisAnnules = {};
+    elevesRetiresIds = {};
     autresFraisSupprimesIds = {};
     depensesSupprimees = [];
     autresFraisAdministrations = [];
@@ -1675,6 +1711,11 @@ extension FraisScolairesServices on FraisScolaires {
               .toList(),
         ),
       );
+    }
+    if (data['elevesRetiresIds'] is List) {
+      elevesRetiresIds = (data['elevesRetiresIds'] as List<dynamic>)
+          .map((e) => e.toString())
+          .toSet();
     }
     if (data['paiementsAutresFraisAnnules'] != null) {
       paiementsAutresFraisAnnules =
@@ -1822,6 +1863,7 @@ extension FraisScolairesServices on FraisScolaires {
       final data    = json.decode(jsonStr) as Map<String, dynamic>;
       await _appliquerDonneesLocales(data);
       _localLoadFailed = false;
+      if (purgerElevesRetires()) await saveData();
       return;
     } catch (_) {}
 
@@ -1918,6 +1960,7 @@ extension FraisScolairesServices on FraisScolaires {
             MapEntry(key, value.map((p) => p.toJson()).toList()),
       ),
       'paiementsAutresFraisAnnules': paiementsAutresFraisAnnules.toList(),
+      'elevesRetiresIds': elevesRetiresIds.toList(),
       'autresFraisSupprimesIds': autresFraisSupprimesIds.toList(),
       'depensesSupprimees':
       depensesSupprimees.map((x) => x.toJson()).toList(),
@@ -2603,6 +2646,7 @@ extension FraisScolairesServices on FraisScolaires {
               MapEntry(key, value.map((p) => p.toJson()).toList()),
         ),
         'paiementsAutresFraisAnnules': paiementsAutresFraisAnnules.toList(),
+        'elevesRetiresIds': elevesRetiresIds.toList(),
         'autresFraisSupprimesIds': autresFraisSupprimesIds.toList(),
         'depensesSupprimees':
         depensesSupprimees.map((x) => x.toJson()).toList(),
@@ -3571,6 +3615,11 @@ extension FraisScolairesServices on FraisScolaires {
       }
     }
 
+    if (serverData['elevesRetiresIds'] is List) {
+      for (final e in (serverData['elevesRetiresIds'] as List<dynamic>)) {
+        elevesRetiresIds.add(e.toString());
+      }
+    }
     if (serverData['paiementsAutresFraisAnnules'] != null) {
       for (final e in (serverData['paiementsAutresFraisAnnules']
       as List<dynamic>)) {
@@ -4031,6 +4080,9 @@ extension FraisScolairesServices on FraisScolaires {
                 "(aucun montant n'a été perdu ni ajouté).");
       } catch (_) {}
     }
+
+    // 🔐 Élèves retirés : effacés partout, archive comprise.
+    purgerElevesRetires();
 
     final dynamic rev = serverData['revision'] ?? serverData['_revision'];
     if (rev is num) _syncServerRevision = rev.toInt();

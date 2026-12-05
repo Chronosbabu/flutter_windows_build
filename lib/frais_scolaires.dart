@@ -124,6 +124,11 @@ class FraisScolaires {
   List<AutreFrais> autresFrais = [];
   Map<String, List<AutreFraisPaiement>> autresFraisPaiementsByYear = {};
   Set<String> paiementsAutresFraisAnnules = {};
+  // 🔐 Élèves RETIRÉS (ex. élèves d'une autre école entrés par erreur) :
+  // effacés complètement, archive comprise, sur tous les ordinateurs, et
+  // leur argent n'est plus compté nulle part (contrairement aux élèves
+  // supprimés, dont l'argent encaissé reste dans les totaux).
+  Set<String> elevesRetiresIds = {};
   Set<String> autresFraisSupprimesIds = {};
   List<AutreFraisAdministration> autresFraisAdministrations = [];
   List<AdminAuditLog> adminAuditLog = [];
