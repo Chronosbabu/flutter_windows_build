@@ -1784,4 +1784,104 @@ void main() {
     expect(fsB.currentData.eleves.length, 4);
     expect(elevesServeur(), 4);
   });
+
+  // =========================================================================
+  // AE. DEUX ÉCOLES NE SE MÉLANGENT PLUS (cas réel COMPLEXE / Saint Fabien)
+  // =========================================================================
+  void ajouterAutreEcole(FraisScolaires fs, int n) {
+    for (var i = 0; i < n; i++) {
+      final e = Eleve(
+        id: 'CSSF2026-$i',
+        nom: 'AUTRE$i',
+        postNom: 'X',
+        prenom: 'Y',
+        classe: '1ère',
+        section: 'Primaire',
+      );
+      fs.currentData.eleves.add(e);
+      fs.handlePayment(e, 'Septembre', 50000);
+    }
+  }
+
+  test("AE-1. données d'une autre école sur cet ordinateur : récupérer, "
+      'sauvegarder et synchroniser refusés, serveur inchangé', () async {
+    await departCommun();
+    final fsB = await b.ouvrir();
+    fsB.schoolCode = 'SAINTFABIEN';
+    final avant = serveur.nbBackups;
+    for (final r in [
+      await sauvegarder(fsB),
+      await recuperer(fsB),
+      await synchroniser(fsB),
+    ]) {
+      expect(r['success'], isFalse);
+      expect(r['code'], 'AUTRE_ECOLE');
+    }
+    expect(serveur.nbBackups, avant);
+    expect(elevesServeur(), 4);
+    expect(fsB.currentData.eleves.length, 4, reason: 'rien récupéré');
+  });
+
+  test("AE-2. les élèves d'une autre école déjà sous ce code : la "
+      "récupération / synchronisation s'arrête AVANT d'envoyer", () async {
+    await departCommun();
+    final fsA = await a.ouvrir();
+    ajouterAutreEcole(fsA, 60);
+    await fsA.saveData();
+    // Un autre ordinateur sauvegarde : A devra fusionner.
+    final fsB = await b.ouvrir();
+    await payer(fsB, eleveParNom(fsB, 'KABILA'), 1000);
+    expect((await synchroniser(fsB))['success'], isTrue);
+    final avant = serveur.nbBackups;
+
+    final r = await synchroniser(await a.ouvrir());
+    expect(r['code'], 'ANOMALIE_FUSION');
+    expect((r['anomalies'] as List).map((x) => x['message']).join(),
+        contains('Hausse importante'));
+    expect(serveur.nbBackups, avant, reason: 'rien envoyé');
+    expect(elevesServeur(), 4);
+  });
+
+  test('AE-3. forte hausse sans fusion : sauvegarde bloquée, puis permise '
+      'une seule fois après confirmation', () async {
+    await departCommun();
+    var fsA = await a.ouvrir();
+    ajouterAutreEcole(fsA, 60);
+    await fsA.saveData();
+    final avant = serveur.nbBackups;
+
+    var r = await sauvegarder(fsA);
+    expect(r['code'], 'HAUSSE_ANORMALE');
+    expect(r['bloquant'], isTrue);
+    expect(serveur.nbBackups, avant, reason: 'rien envoyé');
+    r = await synchroniser(await a.ouvrir());
+    expect(r['code'], isIn(['HAUSSE_ANORMALE', 'ANOMALIE_FUSION']));
+    expect(serveur.nbBackups, avant, reason: 'rien envoyé');
+
+    // Inscriptions réelles : l'utilisateur confirme, la sauvegarde passe.
+    fsA = await a.ouvrir();
+    fsA.autoriserHausseEleves();
+    r = await sauvegarder(fsA);
+    expect(r['success'], isTrue, reason: '$r');
+    expect(elevesServeur(), 64);
+
+    // La confirmation ne vaut qu'une fois.
+    for (var i = 0; i < 70; i++) {
+      fsA.currentData.eleves.add(Eleve(
+          id: 'NV$i', nom: 'NOUVEAU$i', postNom: 'Z', prenom: 'W',
+          classe: '1ère', section: 'Primaire'));
+    }
+    await fsA.saveData();
+    expect((await sauvegarder(fsA))['code'], 'HAUSSE_ANORMALE');
+  });
+
+  test('AE-4. hausse normale (quelques inscriptions) : aucune alarme',
+      () async {
+    await departCommun();
+    final fsA = await a.ouvrir();
+    ajouterAutreEcole(fsA, 10);
+    await fsA.saveData();
+    expect((await sauvegarder(fsA))['success'], isTrue);
+    expect((await synchroniser(await b.ouvrir()))['success'], isTrue);
+  });
 }

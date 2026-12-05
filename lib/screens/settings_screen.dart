@@ -4367,7 +4367,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("Annuler")),
           ElevatedButton(
-            onPressed: () {
+            onPressed: () async {
               final code = codeController.text.trim().toUpperCase();
               if (code.isEmpty) return;
               if (!RegExp(r'^[A-Za-z0-9_-]{2,40}$').hasMatch(code)) {
@@ -4379,8 +4379,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 );
                 return;
               }
-              appState.setSchoolCode(code);
               Navigator.pop(ctx);
+              // 🔐 Nouveau code = autre école : les données de l'ancienne
+              // école sont mises de côté (copie gardée sur l'ordinateur),
+              // JAMAIS renommées sous le nouveau code (cause du mélange
+              // de deux écoles).
+              final ancien =
+                  (widget.fraisScolaires.schoolCode ?? '').trim().toUpperCase();
+              if (ancien.isNotEmpty && ancien != code) {
+                await widget.fraisScolaires.mettreDeCoteDonneesAutreEcole(code);
+              }
+              await appState.setSchoolCode(code);
+              if (ancien.isNotEmpty && ancien != code && mounted) {
+                ScaffoldMessenger.of(this.context).showSnackBar(SnackBar(
+                  duration: const Duration(seconds: 8),
+                  content: Text(
+                      "Les données de l'école $ancien ont été mises de côté "
+                          "(copie gardée sur cet ordinateur). Indiquez le mot "
+                          "de passe de $code puis cliquez sur « Récupérer "
+                          "depuis le Serveur »."),
+                ));
+              }
             },
             child: const Text("Enregistrer"),
           ),

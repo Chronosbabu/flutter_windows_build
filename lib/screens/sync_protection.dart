@@ -28,6 +28,10 @@ Future<void> afficherResumeSync(
     FraisScolaires fs,
     Map<String, dynamic> result,
     ) async {
+  if (result['code'] == 'HAUSSE_ANORMALE') {
+    await _afficherHausseAnormale(context, fs, result);
+    return;
+  }
   final resume = result['resume'];
   if (resume is! Map) return;
   final anomalies = ((result['anomalies'] as List?) ?? const [])
@@ -206,6 +210,77 @@ Future<void> afficherResumeSync(
         duration: const Duration(seconds: 6),
       ),
     );
+  }
+}
+
+/// 🔐 Forte hausse du nombre d'élèves avant un envoi : rien n'a été envoyé.
+/// L'utilisateur vérifie la liste ; s'il confirme que c'est normal (ex.
+/// inscription de nombreux élèves), la PROCHAINE sauvegarde passe.
+Future<void> _afficherHausseAnormale(
+    BuildContext context,
+    FraisScolaires fs,
+    Map<String, dynamic> result,
+    ) async {
+  final anomalies = ((result['anomalies'] as List?) ?? const [])
+      .whereType<Map>()
+      .toList();
+  if (!context.mounted) return;
+  final bool? normal = await showDialog<bool>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => AlertDialog(
+      title: const Row(
+        children: [
+          Icon(Icons.report, color: Colors.red),
+          SizedBox(width: 8),
+          Expanded(child: Text("Trop d'élèves en plus — vérifiez")),
+        ],
+      ),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final a in anomalies)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(a['message']?.toString() ?? ''),
+              ),
+            const SizedBox(height: 4),
+            const Text(
+              "RIEN n'a été envoyé au serveur.\n\n"
+                  "Si ces élèves viennent d'une AUTRE école, ne sauvegardez "
+                  "pas et appelez le responsable.\n"
+                  "Si c'est normal (par exemple de nombreuses inscriptions), "
+                  "confirmez puis cliquez de nouveau sur « Sauvegarder ».",
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text("C'est normal, j'ai vérifié"),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red, foregroundColor: Colors.white),
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text("Ne pas envoyer"),
+        ),
+      ],
+    ),
+  );
+  if (normal == true) {
+    fs.autoriserHausseEleves();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text(
+          "Confirmé. Cliquez de nouveau sur « Sauvegarder » pour envoyer."),
+      duration: Duration(seconds: 6),
+    ));
   }
 }
 

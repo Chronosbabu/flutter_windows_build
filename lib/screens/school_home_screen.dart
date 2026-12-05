@@ -44,6 +44,8 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
   // ⚡ évite de ré-écraser schoolCode à chaque frame/build tant que le
   // chargement initial n'est pas terminé.
   bool _initialLoadDone = false;
+  // 🔐 mise de côté des données d'une autre école en cours (voir build)
+  bool _miseDeCoteEnCours = false;
 
   // ⚡ NOUVEAU — état du bouton SOS de sauvegarde rapide
   bool _sosBackupEnCours = false;
@@ -396,8 +398,30 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
         appState.schoolCode != null &&
         appState.schoolCode!.isNotEmpty &&
         fraisScolaires.schoolCode != appState.schoolCode) {
-      fraisScolaires.schoolCode = appState.schoolCode;
-      fraisScolaires.saveData();
+      final local = (fraisScolaires.schoolCode ?? '').trim().toUpperCase();
+      final cible = appState.schoolCode!.trim().toUpperCase();
+      if (local.isNotEmpty && local != cible) {
+        // 🔐 Le code a changé pendant que l'application était ouverte : les
+        // données chargées sont celles d'une AUTRE école. On les met de
+        // côté au lieu de les renommer (sinon elles partiraient au serveur
+        // sous le code de la nouvelle école).
+        if (!_miseDeCoteEnCours) {
+          _miseDeCoteEnCours = true;
+          final code = appState.schoolCode!;
+          Future(() async {
+            try {
+              await fraisScolaires.mettreDeCoteDonneesAutreEcole(code);
+              await fraisScolaires.saveData();
+            } finally {
+              _miseDeCoteEnCours = false;
+              if (mounted) setState(() {});
+            }
+          });
+        }
+      } else {
+        fraisScolaires.schoolCode = appState.schoolCode;
+        fraisScolaires.saveData();
+      }
     }
 
     return Scaffold(

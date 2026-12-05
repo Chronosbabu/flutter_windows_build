@@ -20,6 +20,10 @@ String? _derniereCopieAvantRecuperation;
 // synchronisation réussie : sert à vérifier qu'une fusion n'invente ni ne
 // perd rien.
 Map<String, num>? _syncBaseResume;
+// 🔐 L'utilisateur a confirmé (une fois) une forte hausse du nombre
+// d'élèves depuis la dernière synchronisation : la prochaine sauvegarde
+// passe. Remis à faux après chaque sauvegarde réussie.
+bool _hausseElevesAutorisee = false;
 
 extension FraisScolairesServices on FraisScolaires {
   bool get synchronisationEnCours => _syncBusy;
@@ -1258,6 +1262,76 @@ extension FraisScolairesServices on FraisScolaires {
     return out;
   }
 
+  /// 🔐 Hausse d'élèves au-delà de laquelle on bloque et on demande de
+  /// vérifier : au moins 50 élèves ET plus d'un quart de la référence.
+  static num seuilHausseEleves(num reference) {
+    final num quart = reference * 0.25;
+    return quart > 50 ? quart : 50;
+  }
+
+  static String messageHausseEleves(num reference, num maintenant) {
+    final num ajout = maintenant - reference;
+    return "Hausse importante du nombre d'élèves : ${maintenant.toStringAsFixed(0)} "
+        "sur cet ordinateur, contre ${reference.toStringAsFixed(0)} sur le "
+        "serveur (+${ajout.toStringAsFixed(0)}). Vérifiez que ces élèves "
+        "appartiennent bien à CETTE école (et pas à une autre école) avant "
+        "de sauvegarder.";
+  }
+
+  /// 🔐 Les données de cet ordinateur appartiennent-elles à une AUTRE
+  /// école que [codeParam] ? Si oui (et qu'il y a des élèves), renvoie le
+  /// refus à retourner : rien n'est récupéré ni envoyé.
+  Map<String, dynamic>? _refusAutreEcole(String codeParam) {
+    final String cible = codeParam.trim().toUpperCase();
+    final String local = (schoolCode ?? '').trim().toUpperCase();
+    if (cible.isEmpty || local.isEmpty || local == cible) return null;
+    if ((resumeSynchronisation()['eleves'] ?? 0) == 0) return null;
+    return {
+      'success': false,
+      'code': 'AUTRE_ECOLE',
+      'error': "Les données de cet ordinateur appartiennent à l'école "
+          "$local, pas à $cible. Rien n'a été récupéré ni envoyé, pour ne "
+          "pas mélanger les deux écoles. Fermez puis rouvrez l'application.",
+    };
+  }
+
+  /// 🔐 Avant un envoi SANS fusion : forte hausse du nombre d'élèves depuis
+  /// la dernière synchronisation ? Renvoie alors le blocage (rien n'est
+  /// envoyé) ; l'utilisateur peut confirmer avec [autoriserHausseEleves].
+  Map<String, dynamic>? _controleHausseAvantEnvoi() {
+    if (_hausseElevesAutorisee) return null;
+    final base = _syncBaseResume;
+    if (base == null) return null;
+    final num b = base['eleves'] ?? 0;
+    if (b <= 0) return null;
+    final local = resumeSynchronisation();
+    final num p = local['eleves'] ?? 0;
+    if (p - b <= seuilHausseEleves(b)) return null;
+    return {
+      'success': false,
+      'code': 'HAUSSE_ANORMALE',
+      'bloquant': true,
+      'resume': {
+        'avant': Map<String, num>.from(base),
+        'serveur': Map<String, num>.from(base),
+        'apres': local,
+      },
+      'anomalies': [
+        {
+          'niveau': 'bloquant',
+          'cle': 'eleves',
+          'message': messageHausseEleves(b, p),
+        }
+      ],
+      'error': "Nombre d'élèves anormalement élevé : RIEN n'a été envoyé au "
+          "serveur. Vérifiez la liste des élèves avant de sauvegarder.",
+    };
+  }
+
+  /// L'utilisateur a vérifié : la prochaine sauvegarde est autorisée malgré
+  /// la hausse (une seule fois).
+  void autoriserHausseEleves() => _hausseElevesAutorisee = true;
+
   /// ⚡ Contrôle d'une fusion. Une fusion correcte ne peut pas dépasser
   /// « cet ordinateur + serveur − dernière synchronisation commune » (tout
   /// ce qui est commun n'est compté qu'une fois) ; elle ne doit pas non
@@ -1302,6 +1376,19 @@ extension FraisScolairesServices on FraisScolaires {
               "fusion, alors que cet ordinateur en avait ${fmt(a)} et le "
               "serveur ${fmt(s)} (maximum possible ${fmt(maxi)}). Risque de "
               "doublons.",
+        });
+      }
+      // 🔐 Hausse du nombre d'élèves par rapport au SERVEUR : cet
+      // ordinateur apporte beaucoup d'élèves que le serveur n'a pas (cas
+      // réel : les élèves d'une AUTRE école entrés sous ce code).
+      if (eleves &&
+          s > 0 &&
+          p <= maxi + tol(maxi) &&
+          p - s > FraisScolairesServices.seuilHausseEleves(s)) {
+        anomalies.add({
+          'niveau': 'bloquant',
+          'cle': cle,
+          'message': FraisScolairesServices.messageHausseEleves(s, p),
         });
       }
       // Baisse par rapport à CET ordinateur : des données qu'il avait ont
@@ -2090,6 +2177,11 @@ extension FraisScolairesServices on FraisScolaires {
       String schoolCodeParam, String password,
       {bool force = false}) async {
     if (_syncBusy) return _syncOccupe();
+    final refus = _refusAutreEcole(schoolCodeParam);
+    if (refus != null) {
+      await _journaliserResultat('sauvegarde', refus);
+      return refus;
+    }
     _syncBusy = true;
     try {
       final r = await _backupToServerInterne(schoolCodeParam, password,
@@ -2120,6 +2212,10 @@ extension FraisScolairesServices on FraisScolaires {
         if (r['bloquant'] == true) return _arretAnomalie(r);
       }
 
+      if (!force) {
+        final hausse = _controleHausseAvantEnvoi();
+        if (hausse != null) return hausse;
+      }
       var res = await _backupInternal(schoolCodeParam, password, force: force);
 
       if (res['success'] != true && res['code'] == 'STALE_REVISION') {
@@ -2422,6 +2518,11 @@ extension FraisScolairesServices on FraisScolaires {
   Future<Map<String, dynamic>> restoreFromServer(
       String schoolCodeParam, String password) async {
     if (_syncBusy) return _syncOccupe();
+    final refus = _refusAutreEcole(schoolCodeParam);
+    if (refus != null) {
+      await _journaliserResultat('recuperation', refus);
+      return refus;
+    }
     _syncBusy = true;
     try {
       final r = await _restoreInternal(schoolCodeParam, password);
@@ -2435,6 +2536,11 @@ extension FraisScolairesServices on FraisScolaires {
   Future<Map<String, dynamic>> syncWithServer(
       String schoolCodeParam, String password) async {
     if (_syncBusy) return _syncOccupe();
+    final refus = _refusAutreEcole(schoolCodeParam);
+    if (refus != null) {
+      await _journaliserResultat('synchronisation', refus);
+      return refus;
+    }
     _syncBusy = true;
     try {
       final r = await _restoreInternal(schoolCodeParam, password);
@@ -2446,6 +2552,12 @@ extension FraisScolairesServices on FraisScolaires {
         final arret = _arretAnomalie(r);
         await _journaliserResultat('synchronisation', arret);
         return arret;
+      }
+      final hausse = _controleHausseAvantEnvoi();
+      if (hausse != null) {
+        final res = {...hausse, if (r['resume'] != null) 'resume': r['resume']};
+        await _journaliserResultat('synchronisation', res);
+        return res;
       }
       final b = await _backupInternal(schoolCodeParam, password);
       final res = {
@@ -2543,6 +2655,7 @@ extension FraisScolairesServices on FraisScolaires {
         if (rev is num) _syncServerRevision = rev.toInt();
         _syncBase = _syncIdsDepuisEtatLocal();
         _syncBaseResume = resumeSynchronisation();
+        _hausseElevesAutorisee = false;
         _syncBaseConfigJson = _syncCanon(config.toJson());
         _localLoadFailed = false;
         await saveData();
