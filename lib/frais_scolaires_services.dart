@@ -1985,6 +1985,107 @@ extension FraisScolairesServices on FraisScolaires {
     });
   }
 
+  // ==========================================================================
+  // ⚠️ REMPLACER LES DONNÉES DU SERVEUR PAR CELLES DE CET ORDINATEUR
+  // Option de réparation (Paramètres > Avancé), PAS pour l'usage normal :
+  // utile quand le serveur contient des données fausses (ex. élèves d'une
+  // autre école mélangés) et que CET ordinateur a la bonne liste.
+  // Tout ce qui n'est pas sur cet ordinateur disparaît du serveur ; le
+  // serveur garde automatiquement l'ancienne version (annulation possible
+  // par l'administrateur).
+  // ==========================================================================
+
+  /// Résumé des données du serveur (LECTURE SEULE), pour le comparatif
+  /// affiché avant de remplacer. Rien n'est modifié, ni ici ni au serveur.
+  Future<Map<String, dynamic>> resumeServeurPourRemplacement(
+      String schoolCodeParam, String password) async {
+    final code = schoolCodeParam.trim().toUpperCase();
+    try {
+      final response = await http
+          .get(
+        Uri.parse('$serverUrl/restore?school_code=$code'),
+        headers: {'X-Backup-Password': password},
+      )
+          .timeout(const Duration(seconds: 45));
+      if (response.statusCode == 200) {
+        final d = json.decode(response.body);
+        if (d is! Map<String, dynamic>) {
+          return {'success': false, 'error': 'Réponse du serveur illisible.'};
+        }
+        return {
+          'success': true,
+          'resume': FraisScolairesServices.resumeDepuisJson(d),
+          'revision': d['revision'],
+        };
+      }
+      if (response.statusCode == 404) {
+        return {'success': true, 'resume': null, 'revision': 0};
+      }
+      if (response.statusCode == 401) {
+        return {'success': false, 'error': 'Mot de passe incorrect.'};
+      }
+      return {
+        'success': false,
+        'error': 'Serveur indisponible (statut ${response.statusCode}).',
+      };
+    } catch (e) {
+      return {
+        'success': false,
+        'error': 'Pas de connexion au serveur. Réessayez. ($e)',
+      };
+    }
+  }
+
+  /// Remplace TOUTES les données de cette école sur le serveur par celles
+  /// de cet ordinateur (sauvegarde « forcée » : ni fusion avec le serveur,
+  /// ni contrôle de révision, ni garde-fou anti-perte).
+  Future<Map<String, dynamic>> remplacerDonneesServeur(
+      String schoolCodeParam, String password) async {
+    final code = schoolCodeParam.trim().toUpperCase();
+    final local = (schoolCode ?? '').trim().toUpperCase();
+    if (code.isEmpty) {
+      return {'success': false, 'error': "Code de l'école manquant."};
+    }
+    // 🔐 Jamais les données d'une AUTRE école sous ce code.
+    if (local.isNotEmpty && local != code) {
+      return {
+        'success': false,
+        'error': "Les données de cet ordinateur appartiennent à l'école "
+            "$local, pas à $code. Remplacement refusé.",
+      };
+    }
+    if (_localLoadFailed) {
+      return {
+        'success': false,
+        'error': "Les données de cet ordinateur n'ont pas pu être lues "
+            "correctement : remplacement refusé.",
+      };
+    }
+    final avant = resumeSynchronisation();
+    if ((avant['eleves'] ?? 0) == 0) {
+      return {
+        'success': false,
+        'error': "Cet ordinateur ne contient aucun élève : remplacement "
+            "refusé.",
+      };
+    }
+    if (_syncBusy) return _syncOccupe();
+    _syncBusy = true;
+    try {
+      final r = await _backupInternal(code, password, force: true);
+      await _journaliserSync({
+        'action': 'remplacement_serveur',
+        'succes': r['success'] == true,
+        if (r['revision'] != null) 'revision': r['revision'],
+        if (r['success'] != true) 'erreur': r['error'],
+        'resume': avant,
+      });
+      return r;
+    } finally {
+      _syncBusy = false;
+    }
+  }
+
   Future<Map<String, dynamic>> backupToServer(
       String schoolCodeParam, String password,
       {bool force = false}) async {

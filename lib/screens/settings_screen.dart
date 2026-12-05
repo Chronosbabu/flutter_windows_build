@@ -187,6 +187,223 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  // ==========================================================================
+  // ⚠️ REMPLACER LES DONNÉES DU SERVEUR (réparation)
+  // 1. mot de passe de l'école ; 2. comparatif serveur / cet ordinateur ;
+  // 3. confirmation en tapant REMPLACER ; 4. envoi forcé.
+  // ==========================================================================
+  static String _fmtNombre(num? v) {
+    final s = (v ?? 0).round().toString();
+    final b = StringBuffer();
+    for (int i = 0; i < s.length; i++) {
+      final reste = s.length - i;
+      b.write(s[i]);
+      if (reste > 1 && reste % 3 == 1 && s[i] != '-') b.write(' ');
+    }
+    return b.toString();
+  }
+
+  Future<void> _remplacerDonneesServeur() async {
+    final appState = Provider.of<AppState>(context, listen: false);
+    final code = appState.schoolCode;
+    final motDePasse = appState.backupPassword;
+    if (code == null || motDePasse == null) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              "Définissez d'abord le code de l'école et le mot de passe.")));
+      return;
+    }
+    if (_syncEnCours || widget.fraisScolaires.synchronisationEnCours) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("Une synchronisation est déjà en cours, patientez.")));
+      return;
+    }
+
+    // 1. mot de passe
+    if (!await _verifyBackupPassword()) return;
+    if (!mounted) return;
+
+    // 2. comparatif (lecture seule)
+    setState(() {
+      _syncEnCours = true;
+      _syncMode = 'remplacer';
+    });
+    Map<String, dynamic> serveur;
+    try {
+      serveur = await widget.fraisScolaires
+          .resumeServeurPourRemplacement(code, motDePasse);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncEnCours = false;
+          _syncMode = null;
+        });
+      }
+    }
+    if (!mounted) return;
+    if (serveur['success'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          backgroundColor: Colors.red,
+          content: Text("❌ ${serveur['error'] ?? 'Erreur'}")));
+      return;
+    }
+    final Map? rs = serveur['resume'] as Map?;
+    final local = widget.fraisScolaires.resumeSynchronisation();
+
+    TableRow ligne(String nom, num? s, num? l, {bool fc = false}) {
+      final suffixe = fc ? ' FC' : '';
+      return TableRow(children: [
+        Padding(padding: const EdgeInsets.all(4), child: Text(nom)),
+        Padding(
+            padding: const EdgeInsets.all(4),
+            child: Text(rs == null ? '—' : '${_fmtNombre(s)}$suffixe')),
+        Padding(
+            padding: const EdgeInsets.all(4),
+            child: Text('${_fmtNombre(l)}$suffixe',
+                style: const TextStyle(fontWeight: FontWeight.bold))),
+      ]);
+    }
+
+    final confirmCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          title: const Text("⚠️ Remplacer les données du serveur",
+              style: TextStyle(color: Colors.red)),
+          content: SizedBox(
+            width: 520,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text("École : $code",
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 10),
+                  Table(
+                    border: TableBorder.all(color: Colors.grey.shade300),
+                    columnWidths: const {0: FlexColumnWidth(1.4)},
+                    children: [
+                      const TableRow(children: [
+                        Padding(padding: EdgeInsets.all(4), child: Text('')),
+                        Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Text('Serveur (sera effacé)',
+                                style: TextStyle(color: Colors.red))),
+                        Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Text('Cet ordinateur (sera gardé)',
+                                style: TextStyle(color: Colors.green))),
+                      ]),
+                      ligne('Élèves', rs?['eleves'], local['eleves']),
+                      ligne('Paiements minerval', rs?['transactions'],
+                          local['transactions']),
+                      ligne('Argent minerval', rs?['argent'], local['argent'],
+                          fc: true),
+                      ligne('Paiements autres frais',
+                          rs?['paiements_autres_frais'],
+                          local['paiements_autres_frais']),
+                      ligne('Argent autres frais', rs?['argent_autres_frais'],
+                          local['argent_autres_frais'],
+                          fc: true),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: Colors.red.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.red.shade200),
+                    ),
+                    child: const Text(
+                      "TOUT ce qui se trouve sur le serveur sera remplacé par "
+                          "les données de CET ordinateur.\n"
+                          "Les élèves et paiements qui ne sont pas sur cet "
+                          "ordinateur (saisis sur un autre ordinateur, par un "
+                          "agent ou validés sur le serveur) seront SUPPRIMÉS "
+                          "du serveur.\n"
+                          "N'utilisez ceci que si cet ordinateur a la bonne "
+                          "liste complète. Les autres ordinateurs devront "
+                          "ensuite cliquer sur « Récupérer » avant de "
+                          "sauvegarder.",
+                      style: TextStyle(fontSize: 12, color: Colors.red),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text("Pour confirmer, tapez REMPLACER :"),
+                  TextField(
+                    controller: confirmCtrl,
+                    autofocus: true,
+                    onChanged: (_) => setD(() {}),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text("Annuler")),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: confirmCtrl.text.trim() == 'REMPLACER'
+                  ? () => Navigator.pop(ctx, true)
+                  : null,
+              child: const Text("Remplacer"),
+            ),
+          ],
+        ),
+      ),
+    );
+    confirmCtrl.dispose();
+    if (ok != true || !mounted) return;
+
+    // 4. envoi forcé
+    setState(() {
+      _syncEnCours = true;
+      _syncMode = 'remplacer';
+    });
+    Map<String, dynamic> r;
+    try {
+      r = await widget.fraisScolaires.remplacerDonneesServeur(code, motDePasse);
+    } catch (e) {
+      r = {'success': false, 'error': 'Erreur inattendue : $e'};
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncEnCours = false;
+          _syncMode = null;
+        });
+      }
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(r['success'] == true
+            ? "✅ Données du serveur remplacées"
+            : "❌ Remplacement non effectué"),
+        content: Text(r['success'] == true
+            ? "Le serveur contient maintenant exactement les données de cet "
+            "ordinateur (${_fmtNombre(local['eleves'])} élèves).\n"
+            "L'ancienne version est gardée par le serveur.\n\n"
+            "Sur les AUTRES ordinateurs de cette école : cliquez d'abord "
+            "sur « Récupérer depuis le Serveur » avant toute sauvegarde."
+            : "${r['error'] ?? 'Erreur inconnue'}\n\nRien n'a été changé "
+            "sur le serveur."),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text("OK")),
+        ],
+      ),
+    );
+  }
+
   Future<bool> _verifyBackupPassword() async {
     final appState = Provider.of<AppState>(context, listen: false);
     if (appState.backupPassword == null) {
@@ -3551,6 +3768,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     );
                     if (mounted) setState(() {});
                   },
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            // ⚠️ Réparation seulement : volontairement replié et discret.
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text("Avancé",
+                  style: TextStyle(fontSize: 13, color: Colors.grey)),
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.warning_amber_rounded,
+                        color: Colors.red),
+                    label: const Text(
+                      "Remplacer les données du serveur par celles de cet "
+                          "ordinateur",
+                      style: TextStyle(color: Colors.red),
+                    ),
+                    onPressed: _syncEnCours ? null : _remplacerDonneesServeur,
+                  ),
                 ),
               ],
             ),

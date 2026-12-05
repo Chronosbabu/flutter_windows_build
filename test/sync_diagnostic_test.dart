@@ -1632,4 +1632,156 @@ void main() {
     expect((await fsA.annulerDerniereRecuperation())['success'], isTrue);
     expect(etatCanonique(fsA), avantImport);
   });
+  // =========================================================================
+  // RP. REMPLACER LES DONNÉES DU SERVEUR (Paramètres > Avancé)
+  // Cas réel : un ordinateur a envoyé au serveur les élèves d'une AUTRE
+  // école ; le bon ordinateur remplace le serveur par sa liste.
+  // =========================================================================
+  Future<void> melangerDepuisA() async {
+    final fsA = await a.ouvrir();
+    for (var i = 0; i < 4; i++) {
+      final e = Eleve(
+        id: 'CSSF2026-$i',
+        nom: 'AUTRE$i',
+        postNom: 'X',
+        prenom: 'Y',
+        classe: '1ère',
+        section: 'Primaire',
+      );
+      fsA.currentData.eleves.add(e);
+      fsA.handlePayment(e, 'Septembre', 50000);
+      await pause();
+    }
+    await fsA.saveData();
+    expect((await sauvegarder(fsA))['success'], isTrue);
+  }
+
+  int elevesServeur() {
+    var n = 0;
+    for (final y in (serveur.ecoles[kCode.toLowerCase()]!['history'] as Map)
+        .values) {
+      n += ((y as Map)['eleves'] as List).length;
+    }
+    return n;
+  }
+
+  test('RP-1. le bon ordinateur remplace le serveur : plus aucun élève de '
+      "l'autre école, ses propres paiements gardés", () async {
+    await departCommun();
+    await melangerDepuisA();
+    expect(elevesServeur(), 8);
+
+    final fsB = await b.ouvrir();
+    await payer(fsB, eleveParNom(fsB, 'KABILA'), 3000);
+
+    final apercu = await avecServeur(
+            () => fsB.resumeServeurPourRemplacement(kCode, kMdp));
+    expect(apercu['success'], isTrue);
+    expect((apercu['resume'] as Map)['eleves'], 8);
+    expect(elevesServeur(), 8, reason: "l'aperçu ne modifie rien");
+
+    final r =
+    await avecServeur(() => fsB.remplacerDonneesServeur(kCode, kMdp));
+    expect(r['success'], isTrue, reason: '$r');
+    expect(elevesServeur(), 4);
+    final ids = [
+      for (final y in (serveur.ecoles[kCode.toLowerCase()]!['history'] as Map)
+          .values)
+        for (final e in ((y as Map)['eleves'] as List)) (e as Map)['id']
+    ];
+    expect(ids.where((i) => '$i'.startsWith('CSSF')), isEmpty);
+
+    // B continue ensuite normalement, sans récupérer le mélange.
+    await payer(fsB, eleveParNom(fsB, 'MUKENDI'), 2000);
+    expect((await synchroniser(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 4);
+    expect(elevesServeur(), 4);
+    expect(totalArgent(fsB), 5000);
+  });
+
+  test('RP-2. remplacement refusé : mauvais mot de passe, données d\'une '
+      'autre école, ordinateur vide — serveur inchangé', () async {
+    await departCommun();
+    final fsB = await b.ouvrir();
+    final avant = serveur.nbBackups;
+
+    expect((await avecServeur(
+            () => fsB.remplacerDonneesServeur(kCode, 'faux')))['success'],
+        isFalse);
+    expect((await avecServeur(
+            () => fsB.remplacerDonneesServeur('AUTREECOLE', kMdp)))['success'],
+        isFalse);
+    final vide = FraisScolaires()..schoolCode = kCode;
+    expect((await avecServeur(
+            () => vide.remplacerDonneesServeur(kCode, kMdp)))['success'],
+        isFalse);
+    expect(elevesServeur(), 4);
+    expect(serveur.nbBackups, avant);
+  });
+
+  test("RP-3. sans le bouton, une sauvegarde normale du bon ordinateur "
+      "reprend le mélange (d'où le bouton)", () async {
+    await departCommun();
+    await melangerDepuisA();
+    final fsB = await b.ouvrir();
+    expect((await sauvegarder(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 8);
+  });
+
+  test("RP-4. nettoyage du serveur par archivage : l'ordinateur mélangé se "
+      "nettoie à la synchronisation et garde ses nouveaux paiements",
+      () async {
+    await departCommun();
+    await melangerDepuisA();
+    // L'ordinateur de l'école récupère le mélange…
+    var fsB = await b.ouvrir();
+    expect((await synchroniser(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 8);
+    // … puis encaisse un vrai paiement, pas encore envoyé.
+    await payer(fsB, eleveParNom(fsB, 'KABILA'), 7000);
+
+    // Nettoyage côté serveur : élèves CSSF déplacés dans l'archive.
+    final serv = serveur.ecoles[kCode.toLowerCase()]!;
+    final arch = ((serv['elevesSupprimesData'] ??= {'eleves': []}) as Map);
+    final la = (arch['eleves'] ??= []) as List;
+    for (final y in (serv['history'] as Map).values) {
+      final el = (y as Map)['eleves'] as List;
+      la.addAll(el.where((e) => '${(e as Map)['id']}'.startsWith('CSSF')));
+      el.removeWhere((e) => '${(e as Map)['id']}'.startsWith('CSSF'));
+    }
+    serv['_revision'] = (serv['_revision'] as int) + 1;
+    expect(elevesServeur(), 4);
+
+    fsB = await b.ouvrir();
+    final r = await synchroniser(fsB);
+    // L'alarme « chiffres anormaux » s'affiche (baisse voulue) : rien
+    // n'est envoyé, mais cet ordinateur est déjà nettoyé.
+    expect(r['code'], 'ANOMALIE_FUSION');
+    expect(fsB.currentData.eleves.length, 4);
+    expect(totalArgent(fsB), 7000);
+    // « Garder (je vérifie) », puis « Sauvegarder ».
+    fsB = await b.ouvrir();
+    expect(fsB.currentData.eleves.length, 4);
+    final r2 = await sauvegarder(fsB);
+    expect(r2['success'], isTrue, reason: '$r2');
+    expect(fsB.currentData.eleves.length, 4);
+    expect(totalArgent(fsB), 7000);
+    expect(fsB.currentData.eleves.where((e) => e.id.startsWith('CSSF')),
+        isEmpty);
+    expect(elevesServeur(), 4);
+    // L'ordinateur A (celui qui a causé le mélange) se nettoie aussi.
+    var fsA = await a.ouvrir();
+    expect((await synchroniser(fsA))['code'], 'ANOMALIE_FUSION');
+    fsA = await a.ouvrir();
+    expect(fsA.currentData.eleves.length, 4);
+    expect((await sauvegarder(fsA))['success'], isTrue);
+    expect(fsA.currentData.eleves.length, 4);
+    expect(elevesServeur(), 4);
+    expect(totalArgent(fsA), 7000);
+    // Plus tard, B synchronise normalement : rien ne revient.
+    fsB = await b.ouvrir();
+    expect((await synchroniser(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 4);
+    expect(elevesServeur(), 4);
+  });
 }
