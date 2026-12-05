@@ -2123,4 +2123,46 @@ void main() {
     expect(fsA.currentData.eleves.length, 5);
     expect(fsA.doublonsSupprimes, isEmpty);
   });
+
+  test('DS-1. ordinateur mélangé : se déconnecter sans sauvegarder ne touche '
+      'pas le serveur ; à la reconnexion il reprend les bons chiffres',
+      () async {
+    await departCommun();
+    var fsA = await a.ouvrir();
+    await payer(fsA, eleveParNom(fsA, 'KABILA'), 10000);
+    expect((await synchroniser(fsA))['success'], isTrue);
+    final revAvant = serveur.ecoles[kCode.toLowerCase()]!['_revision'];
+
+    // B contient des élèves d'une autre école (jamais envoyés).
+    var fsB = await b.ouvrir();
+    expect((await recuperer(fsB))['success'], isTrue);
+    for (var i = 0; i < 6; i++) {
+      final e = Eleve(id: 'CSSF$i', nom: 'AUTRE$i', postNom: 'X',
+          prenom: 'Y', classe: '1ère', section: 'Primaire');
+      fsB.currentData.eleves.add(e);
+      fsB.handlePayment(e, 'Septembre', 5000);
+    }
+    await fsB.saveData();
+    expect(fsB.currentData.eleves.length, 10);
+
+    // « Se déconnecter sans sauvegarder » = clearLocalData sans backup.
+    final nbBackups = serveur.nbBackups;
+    await fsB.clearLocalData();
+    expect(serveur.nbBackups, nbBackups);
+    expect(serveur.ecoles[kCode.toLowerCase()]!['_revision'], revAvant);
+
+    // Reconnexion : reprend exactement le serveur.
+    fsB = await b.ouvrir();
+    expect(fsB.currentData.eleves, isEmpty);
+    expect((await recuperer(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 4);
+    expect(totalArgent(fsB), 10000);
+    expect(fsB.getYearTotalCollected(), 10000);
+    expect((await synchroniser(fsB))['success'], isTrue);
+    expect(fsB.currentData.eleves.length, 4);
+    fsA = await a.ouvrir();
+    expect((await synchroniser(fsA))['success'], isTrue);
+    expect(fsA.currentData.eleves.length, 4);
+    expect(totalArgent(fsA), 10000);
+  });
 }

@@ -1042,6 +1042,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 backgroundColor: Colors.indigo, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, 'save_then_logout'),
           ),
+          if (!ordinateurVide)
+            TextButton.icon(
+              icon: const Icon(Icons.cloud_off, color: Colors.red),
+              label: const Text("Se déconnecter sans sauvegarder",
+                  style: TextStyle(color: Colors.red)),
+              onPressed: () => Navigator.pop(ctx, 'logout_sans_sauvegarde'),
+            ),
           if (ordinateurVide)
             ElevatedButton.icon(
               icon: const Icon(Icons.logout),
@@ -1056,6 +1063,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     if (action == null || action == 'cancel') return;
     if (action == 'logout_only' && !ordinateurVide) return;
+
+    // ⚡ Se déconnecter SANS rien envoyer au serveur (ex. cet ordinateur
+    // contient des données fausses, comme les élèves d'une autre école) :
+    // le serveur ne change pas ; après la reconnexion, cet ordinateur
+    // reprend les données du serveur. Une copie de sécurité locale est
+    // gardée (clearLocalData).
+    if (action == 'logout_sans_sauvegarde') {
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.cloud_off, color: Colors.red, size: 28),
+              SizedBox(width: 8),
+              Expanded(child: Text("Se déconnecter sans sauvegarder ?")),
+            ],
+          ),
+          content: Text(
+            "Les données de cet ordinateur ne seront PAS envoyées au "
+                "serveur. Le serveur ne sera pas modifié.\n\n"
+                "Cet ordinateur contient actuellement "
+                "${resumeLocal['eleves'] ?? 0} élève(s) et "
+                "${(resumeLocal['argent'] ?? 0).toStringAsFixed(0)} FC "
+                "de frais scolaires. Tout ce qui n'a pas encore été "
+                "sauvegardé sur le serveur sera effacé de cet ordinateur "
+                "(une copie de sécurité est gardée sur l'ordinateur).\n\n"
+                "Après la reconnexion, cet ordinateur reprendra les données "
+                "du serveur.\n\nÀ utiliser seulement si les données de cet "
+                "ordinateur sont fausses.",
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text("Annuler"),
+            ),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.logout),
+              label: const Text("Oui, se déconnecter sans sauvegarder"),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.red, foregroundColor: Colors.white),
+              onPressed: () => Navigator.pop(ctx, true),
+            ),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+    }
 
     if (action == 'save_then_logout') {
       final appState = Provider.of<AppState>(context, listen: false);
