@@ -767,6 +767,7 @@ extension FraisScolairesServices on FraisScolaires {
       'elevesSupprimesData': elevesSupprimesData.toJson(),
       'dateSuppressionEleves': dateSuppressionEleves,
       'motifSuppressionEleves': motifSuppressionEleves,
+      'doublonsSupprimes': doublonsSupprimes,
       'backup_password': null,
     };
   }
@@ -1636,6 +1637,7 @@ extension FraisScolairesServices on FraisScolaires {
     elevesSupprimesData = SchoolYearData(eleves: []);
     dateSuppressionEleves = {};
     motifSuppressionEleves = {};
+    doublonsSupprimes = [];
     _syncServerRevision = null;
     _syncBase = <String, Set<String>>{};
     _syncBaseConfigJson = null;
@@ -1819,6 +1821,12 @@ extension FraisScolairesServices on FraisScolaires {
           (data['motifSuppressionEleves'] as Map<String, dynamic>)
               .map((key, value) => MapEntry(key, value.toString()));
     }
+    if (data['doublonsSupprimes'] is List) {
+      doublonsSupprimes = [
+        for (final e in data['doublonsSupprimes'] as List)
+          if (e is Map) Map<String, dynamic>.from(e),
+      ];
+    }
 
     final dynamic rev = data['serverRevision'];
     _syncServerRevision = rev is num ? rev.toInt() : null;
@@ -1980,6 +1988,7 @@ extension FraisScolairesServices on FraisScolaires {
       'elevesSupprimesData': elevesSupprimesData.toJson(),
       'dateSuppressionEleves': dateSuppressionEleves,
       'motifSuppressionEleves': motifSuppressionEleves,
+      'doublonsSupprimes': doublonsSupprimes,
       'serverRevision': _syncServerRevision,
       'syncBase': _syncBase.map((k, v) => MapEntry(k, v.toList())),
       'syncBaseConfig': _syncBaseConfigJson,
@@ -2660,6 +2669,7 @@ extension FraisScolairesServices on FraisScolaires {
         'elevesSupprimesData': elevesSupprimesData.toJson(),
         'dateSuppressionEleves': dateSuppressionEleves,
         'motifSuppressionEleves': motifSuppressionEleves,
+        'doublonsSupprimes': doublonsSupprimes,
         'backup_password': password,
       };
 
@@ -3648,6 +3658,21 @@ extension FraisScolairesServices on FraisScolaires {
         .where((i) => i.isNotEmpty)
         .toSet();
 
+    // IDs archivés sur le serveur comme doublons (sans aucun paiement).
+    final Set<String> doublonsArchivesServeur = {};
+    final dynamic motifsServeur = serverData['motifSuppressionEleves'];
+    if (serverArchive != null && motifsServeur is Map) {
+      for (final e in serverArchive.eleves) {
+        final motif = motifsServeur[e.id]?.toString() ?? '';
+        if (e.id.isNotEmpty &&
+            motif.startsWith('Doublon') &&
+            e.transactions.isEmpty &&
+            e.paid.values.every((v) => v == 0)) {
+          doublonsArchivesServeur.add(e.id);
+        }
+      }
+    }
+
     final Map<String, String> idRemap = {};
     bool besoinRecalcul = false;
 
@@ -3691,7 +3716,16 @@ extension FraisScolairesServices on FraisScolaires {
           for (final l in aArchiver) {
             localEleves.remove(l);
             if (!idsArchiveLocal.contains(l.id)) {
-              elevesSupprimesData.eleves.add(l);
+              // ⚡ Doublon retiré sur un autre ordinateur (archivé SANS
+              // paiements : ils ont été supprimés ou passés sur la fiche
+              // gardée) : on l'archive aussi sans paiements, sinon l'archive
+              // compterait cet argent une deuxième fois dans les totaux.
+              elevesSupprimesData.eleves.add(
+                  doublonsArchivesServeur.contains(l.id)
+                      ? (Eleve.fromJson(l.toJson())
+                        ..transactions = []
+                        ..paid = {})
+                      : l);
               idsArchiveLocal.add(l.id);
             }
           }
@@ -3787,6 +3821,21 @@ extension FraisScolairesServices on FraisScolaires {
           .forEach((key, value) {
         motifSuppressionEleves.putIfAbsent(key, () => value.toString());
       });
+    }
+    if (serverData['doublonsSupprimes'] is List) {
+      final connus = {
+        for (final d in doublonsSupprimes) d['id']?.toString() ?? '',
+      };
+      for (final e in serverData['doublonsSupprimes'] as List) {
+        if (e is! Map) continue;
+        final id = e['id']?.toString() ?? '';
+        if (id.isEmpty || connus.contains(id)) continue;
+        doublonsSupprimes.add(Map<String, dynamic>.from(e));
+        connus.add(id);
+      }
+      doublonsSupprimes.sort((a, b) => (b['date'] ?? '')
+          .toString()
+          .compareTo((a['date'] ?? '').toString()));
     }
 
     if (serverData['depensesByYear'] != null) {

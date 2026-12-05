@@ -23,6 +23,7 @@ part 'frais_scolaires_services.dart';
 part 'frais_scolaires_ordre.dart';
 part 'frais_scolaires_messagerie.dart';
 part 'frais_scolaires_retenues.dart';
+part 'frais_scolaires_doublons.dart';
 const String serverUrl = "https://jsinf.onrender.com";
 
 // ⚡ NOUVEAU — état d'une tranche pour un élève, calculé à partir du cumul
@@ -146,6 +147,11 @@ class FraisScolaires {
   SchoolYearData elevesSupprimesData = SchoolYearData(eleves: []);
   Map<String, String> dateSuppressionEleves = {};
   Map<String, String> motifSuppressionEleves = {};
+  // ⚡ DOUBLONS SUPPRIMÉS — copie complète de ce qui a été retiré par
+  // l'écran « Élèves en double » (fiches, paiements, matricules), gardée
+  // pour la consultation. Jamais comptée dans les totaux. Synchronisée
+  // avec le serveur (union par 'id').
+  List<Map<String, dynamic>> doublonsSupprimes = [];
 
   Map<String, List<String>> optionsSections = {};
 

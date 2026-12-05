@@ -18,6 +18,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:c_schollapp/frais_scolaires.dart';
 import 'package:c_schollapp/models.dart';
+import 'package:c_schollapp/services/doublons_eleves.dart';
 
 // ---------------------------------------------------------------------------
 // FAUX SERVEUR (logique copiée de app.py / payment_sync.py)
@@ -1954,5 +1955,172 @@ void main() {
     expect(fsA.currentData.eleves.length, 4);
     expect(fsA.getYearTotalCollected(), 7000);
     expect(elevesServeur(), 4);
+  });
+
+
+  // =========================================================================
+  // DB — écran « Élèves en double » : l'utilisateur garde ce qu'il coche,
+  // le reste est supprimé, une copie est gardée ; tout se synchronise.
+  // =========================================================================
+  test('DB-1. groupe à plusieurs matricules et matricule répété : nettoyé, '
+      'paiement déplacé gardé après synchronisation, copie partout', () async {
+    await departCommun();
+    var fsA = await a.ouvrir();
+    // De l'argent sur les autres élèves (le serveur refuse une baisse de
+    // plus de 30 % de l'argent total).
+    for (final n in ['MUKENDI', 'TSHIBANDA', 'ILUNGA']) {
+      await payer(fsA, eleveParNom(fsA, n), 10000);
+      await pause();
+    }
+    final k = eleveParNom(fsA, 'KABILA');
+    await payer(fsA, k, 10000);
+    await pause();
+    // Fiche copiée (autre matricule) : copie du même paiement + un paiement
+    // à elle ; et une copie exacte de la fiche (même matricule).
+    final copie = Eleve(
+        id: 'KA27CX1', nom: k.nom, postNom: k.postNom, prenom: k.prenom,
+        classe: k.classe, section: k.section)
+      ..transactions = [Map<String, dynamic>.from(k.transactions.first)]
+      ..paid = Map<String, double>.from(k.paid);
+    fsA.currentData.eleves.add(copie);
+    await payer(fsA, copie, 4000);
+    final memeId = Eleve.fromJson(k.toJson());
+    fsA.currentData.eleves.add(memeId);
+    await fsA.saveData();
+    expect((await synchroniser(fsA))['success'], isTrue);
+    var fsB = await b.ouvrir();
+    expect((await synchroniser(fsB))['success'], isTrue);
+
+    fsA = await a.ouvrir();
+    final groupes = detecterGroupesDoublons(fsA.currentData.eleves);
+    expect(groupes.length, 1);
+    final g = groupes.single;
+    expect(g.fiches.length, 3);
+    expect(g.nbMatricules, 2);
+
+    final garde = g.fiches.firstWhere((e) => e.id == k.id);
+    final ficheCopie = g.fiches.firstWhere((e) => e.id == 'KA27CX1');
+    final paiements = fsA.paiementsDuGroupe(g.fiches);
+    // On garde : le paiement de 10000 de KABILA + le paiement de 4000 de la
+    // copie. Tout le reste (copies) est supprimé.
+    final choix = Map<PaiementDoublon, Eleve>.identity();
+    for (final p in paiements) {
+      if (identical(p.fiche, garde)) choix[p] = garde;
+      if (identical(p.fiche, ficheCopie) && p.montant == 4000) choix[p] = garde;
+    }
+    expect(choix.length, 2);
+    final err = await fsA.nettoyerGroupeDoublon(
+      fiches: g.fiches,
+      gardees: Set<Eleve>.identity()..add(garde),
+      paiementsGardes: choix,
+    );
+    expect(err, isNull);
+    expect(fsA.currentData.eleves.length, 4);
+    expect(elevesNommes(fsA, 'KABILA').single.id, k.id);
+    expect(totalArgent(fsA), 44000);
+    expect(fsA.doublonsSupprimes.length, 1);
+    final d = fsA.doublonsSupprimes.single;
+    expect((d['fichesSupprimees'] as List).length, 2);
+    expect((d['paiementsSupprimes'] as List).length, 2);
+    expect((d['paiementsDeplaces'] as List).length, 1);
+    // La copie n'est jamais comptée.
+    expect(fsA.getYearTotalCollected(), 44000);
+
+    // Synchronisation : rien ne revient, le paiement déplacé reste.
+    final r1 = await synchroniser(fsA);
+    expect(r1['success'], isTrue, reason: '$r1');
+    expect(elevesNommes(fsA, 'KABILA').length, 1);
+    expect(totalArgent(fsA), 44000);
+    fsA = await a.ouvrir();
+    expect(elevesNommes(fsA, 'KABILA').length, 1);
+    expect(totalArgent(fsA), 44000);
+    expect(fsA.doublonsSupprimes.length, 1);
+
+    fsB = await b.ouvrir();
+    final rb = await synchroniser(fsB);
+    if (rb['code'] == 'ANOMALIE_FUSION') {
+      // Petite école de test : la baisse (5 → 4 fiches) déclenche l'alarme
+      // « Chiffres anormaux ». L'école choisit « Garder » puis sauvegarde.
+      fsB = await b.ouvrir();
+      expect((await sauvegarder(fsB))['success'], isTrue);
+    } else {
+      expect(rb['success'], isTrue, reason: '$rb');
+    }
+    expect(elevesNommes(fsB, 'KABILA').length, 1);
+    expect(elevesNommes(fsB, 'KABILA').single.id, k.id);
+    expect(totalArgent(fsB), 44000);
+    expect(fsB.getYearTotalCollected(), 44000);
+    expect(fsB.doublonsSupprimes.length, 1);
+    // Nouvelle synchronisation de A : toujours pareil.
+    fsA = await a.ouvrir();
+    expect((await synchroniser(fsA))['success'], isTrue);
+    expect(elevesNommes(fsA, 'KABILA').length, 1);
+    expect(totalArgent(fsA), 44000);
+    expect(fsA.doublonsSupprimes.length, 1);
+  });
+
+  test('DB-2. deux fiches gardées, aucun paiement gardé : paiements '
+      'supprimés, rien ne revient', () async {
+    await departCommun();
+    var fsA = await a.ouvrir();
+    // De l'argent sur les autres élèves (le serveur refuse une baisse trop
+    // forte de l'argent total).
+    for (final n in ['KABILA', 'TSHIBANDA', 'ILUNGA']) {
+      await payer(fsA, eleveParNom(fsA, n), 10000);
+      await pause();
+    }
+    final k = eleveParNom(fsA, 'MUKENDI');
+    await payer(fsA, k, 3000);
+    final copie = Eleve(
+        id: 'MU27CX2', nom: k.nom, postNom: k.postNom, prenom: k.prenom,
+        classe: k.classe, section: k.section);
+    fsA.currentData.eleves.add(copie);
+    await pause();
+    await payer(fsA, copie, 2000);
+    expect((await synchroniser(fsA))['success'], isTrue);
+
+    fsA = await a.ouvrir();
+    final g = detecterGroupesDoublons(fsA.currentData.eleves).single;
+    final err = await fsA.nettoyerGroupeDoublon(
+      fiches: g.fiches,
+      gardees: Set<Eleve>.identity()..addAll(g.fiches),
+      paiementsGardes: Map<PaiementDoublon, Eleve>.identity(),
+    );
+    expect(err, isNull);
+    expect(elevesNommes(fsA, 'MUKENDI').length, 2);
+    expect(totalArgent(fsA), 30000);
+    expect(totalPaid(fsA), 30000);
+    final rr = await synchroniser(fsA);
+    expect(rr['success'], isTrue, reason: '$rr');
+    expect(totalArgent(fsA), 30000);
+    var fsB = await b.ouvrir();
+    final rb = await synchroniser(fsB);
+    if (rb['code'] == 'ANOMALIE_FUSION') {
+      fsB = await b.ouvrir();
+      expect((await sauvegarder(fsB))['success'], isTrue);
+    } else {
+      expect(rb['success'], isTrue, reason: '$rb');
+    }
+    expect(totalArgent(fsB), 30000);
+    expect(elevesNommes(fsB, 'MUKENDI').length, 2);
+    expect(elevesNommes(fsB, 'MUKENDI').every((e) => e.transactions.isEmpty),
+        isTrue);
+    expect(fsB.doublonsSupprimes.length, 1);
+  });
+
+  test('DB-3. refus : aucune fiche gardée', () async {
+    await departCommun();
+    final fsA = await a.ouvrir();
+    final k = eleveParNom(fsA, 'KABILA');
+    fsA.currentData.eleves.add(Eleve.fromJson(k.toJson()));
+    final g = detecterGroupesDoublons(fsA.currentData.eleves).single;
+    final err = await fsA.nettoyerGroupeDoublon(
+      fiches: g.fiches,
+      gardees: Set<Eleve>.identity(),
+      paiementsGardes: Map<PaiementDoublon, Eleve>.identity(),
+    );
+    expect(err, isNotNull);
+    expect(fsA.currentData.eleves.length, 5);
+    expect(fsA.doublonsSupprimes, isEmpty);
   });
 }

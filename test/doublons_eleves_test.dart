@@ -154,4 +154,47 @@ void main() {
       expect(fs.elevesSupprimesData.eleves, isEmpty);
     });
   });
+
+  group('groupes de doublons', () {
+    test('plusieurs matricules et matricule répété : un seul groupe', () {
+      final l = [
+        el('CSMWM12026-0770', 'ILUNGA', 'KABANGE', 'ELVINE'),
+        el('IL27C20', 'ILUNGA', 'KABANGE', 'ELVINE'),
+        el('IL27CFL84', 'ILUNGA', 'KABANGE', 'ELVINE'),
+        el('IL27CFL84', 'ILUNGA', 'KABANGE', 'ELVINE'),
+        el('Z1', 'MBUYI', 'KALALA', 'JEAN'),
+      ];
+      final g = detecterGroupesDoublons(l);
+      expect(g.length, 1);
+      expect(g.single.fiches.length, 4);
+      expect(g.single.nbMatricules, 3);
+    });
+
+    test('même matricule pour deux enfants différents : pas regroupés', () {
+      final l = [
+        el('CSMWM12026-0516', 'BUKASA', 'KANYIMBU', 'EBINO'),
+        el('CSMWM12026-0516', 'MUTOMBO', 'KAPEND', 'FILS'),
+      ];
+      expect(detecterGroupesDoublons(l), isEmpty);
+    });
+
+    test('frères et sœurs (prénoms différents) : pas regroupés', () {
+      final l = [
+        el('A1', 'KASONGO', 'MWIKA', 'JUSTICIA'),
+        el('A2', 'KASONGO', 'MWIKA', 'PAUL'),
+      ];
+      expect(detecterGroupesDoublons(l), isEmpty);
+    });
+
+    test('groupe marqué « pas un doublon » : caché', () {
+      final l = [
+        el('A1', 'KABEDI', 'KABEYA', 'SARAH'),
+        el('A2', 'KABEDI', 'KABEYA', 'SARAH'),
+        el('A2', 'KABEDI', 'KABEYA', 'SARAH'),
+      ];
+      final g = detecterGroupesDoublons(l).single;
+      expect(g.cle, 'A1|A2|A2');
+      expect(detecterGroupesDoublons(l, ignorees: {g.cle}), isEmpty);
+    });
+  });
 }
