@@ -1,3 +1,4 @@
+import 'coupure_acces.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -253,6 +254,11 @@ class AuthHttpClient extends http.BaseClient {
     final avecJeton = versServeur && jeton != null && jeton.isNotEmpty;
     if (avecJeton) request.headers['X-Device-Token'] = jeton;
     final reponse = await _interne.send(request);
+    // ⛔ Le serveur refuse parce que l'administrateur a coupé l'accès de
+    // l'école : la gestion se bloque tout de suite.
+    if (versServeur && reponse.headers['x-access-cut'] == '1') {
+      CoupureAcces.instance.signalerRefusServeur(request.url);
+    }
     if (avecJeton &&
         reponse.statusCode == 401 &&
         reponse.headers['x-device-auth'] == 'revoked' &&

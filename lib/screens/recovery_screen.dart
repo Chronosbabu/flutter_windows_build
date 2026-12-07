@@ -1,3 +1,4 @@
+import '../services/coupure_acces.dart';
 import 'package:flutter/material.dart';
 import 'approbation_connexion_dialog.dart';
 import '../services/device_auth.dart';
@@ -308,6 +309,13 @@ class _RecoveryScreenState extends State<RecoveryScreen> {
       if (verifyResponse.statusCode == 200) {
         final vData = jsonDecode(verifyResponse.body);
         if (vData['valid'] == true) {
+          // ⛔ Accès coupé par l'administrateur EduPay : on n'ouvre rien,
+          // seul le message de coupure s'affiche (GardeCoupure).
+          if (vData['access_cut'] == true) {
+            await CoupureAcces.instance.appliquer(code, true);
+            if (mounted) setState(() => _isLoading = false);
+            return;
+          }
           // ==============================================================
           // ⚡⚡⚡ NOUVEAU — POINT CLÉ DEMANDÉ :
           // C'est ICI, juste après un mot de passe correct, que l'appli

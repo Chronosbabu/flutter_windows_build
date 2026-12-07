@@ -1,3 +1,4 @@
+import 'services/coupure_acces.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'frais_scolaires.dart';
@@ -215,6 +216,15 @@ class LocalServerService {
 
     if (request.method == 'OPTIONS') {
       response.statusCode = 200;
+      await response.close();
+      return;
+    }
+
+    // ⛔ Accès de l'école coupé par l'administrateur EduPay : les autres
+    // appareils du réseau local ne peuvent plus travailler non plus.
+    if (CoupureAcces.instance.estCoupee) {
+      response.statusCode = 403;
+      response.write(jsonEncode({'error': messageCoupure, 'access_cut': true}));
       await response.close();
       return;
     }

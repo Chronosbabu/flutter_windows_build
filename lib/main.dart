@@ -8,6 +8,7 @@ import 'services/notifications_ecole.dart';
 import 'services/device_auth.dart';
 import 'package:http/http.dart' as http;
 import 'screens/approbation_connexion_dialog.dart';
+import 'services/coupure_acces.dart';
 
 void main() {
   // 🔐 Jeton d'appareil : ajouté automatiquement à toutes les requêtes
@@ -20,6 +21,9 @@ void main() {
 Future<void> _demarrer() async {
   WidgetsFlutterBinding.ensureInitialized();
   await DeviceAuth.instance.charger();
+  // ⛔ Coupure de l'accès décidée par l'administrateur EduPay : retenue
+  // sur l'ordinateur, appliquée avant même le premier écran.
+  await CoupureAcces.instance.charger();
   DeviceAuth.instance.surRevocation = _appareilDeconnecte;
   runApp(
     ChangeNotifierProvider(
@@ -75,8 +79,10 @@ class MyApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       // ⚡ NOUVEAU — notifications en haut à droite, sur toutes les pages.
       navigatorKey: navigateurPrincipal,
-      builder: (context, child) =>
-          CoucheNotifications(child: child ?? const SizedBox.shrink()),
+      // ⛔ GardeCoupure : si l'administrateur EduPay a coupé l'accès, seul
+      // le message de coupure est visible (au-dessus de tout le reste).
+      builder: (context, child) => GardeCoupure(
+          child: CoucheNotifications(child: child ?? const SizedBox.shrink())),
     );
   }
 }
