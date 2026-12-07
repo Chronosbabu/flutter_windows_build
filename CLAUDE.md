@@ -10,3 +10,4 @@
 - Application des parents (Flutter) : /Users/mac/AndroidStudioProjects/parents
 - Ces deux projets sont accessibles en permanence (additionalDirectories dans .claude/settings.local.json) : je peux y lire et écrire du code comme dans ce projet.
 - Lancer flutter analyze dans le projet concerné après chaque changement de l'application des parents ou du promoteur.
+- Panneau administrateur EduPay (script Python, en console) : /Users/mac/Desktop/admin_adupay.py. C'est mon outil d'administrateur : il appelle les routes /admin/... du serveur (clés de reconnexion, enregistrement des écoles, liste des écoles et abonnements, clés de secours, appareils). Un script voisin, /Users/mac/Desktop/admin_adupay_recuperation.py, télécharge tous les fichiers .json du serveur dans EduPay_Backup.txt sur le Bureau.
