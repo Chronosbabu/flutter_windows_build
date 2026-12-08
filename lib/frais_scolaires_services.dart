@@ -13,6 +13,9 @@ List<String> dernierAvertissementsFusion = <String>[];
 
 // ⚡ ÉTAPE 5 — protections de la synchronisation
 const int kNbCopiesSecurite = 30;
+// Copies faites juste avant une déconnexion : gardées à part, en plus des
+// [kNbCopiesSecurite] copies ordinaires.
+const int kNbCopiesDeconnexion = 20;
 const int kMaxLignesJournalSync = 1000;
 const String kFichierJournalSync = 'sync_journal.jsonl';
 String? _derniereCopieAvantRecuperation;
@@ -1053,7 +1056,8 @@ extension FraisScolairesServices on FraisScolaires {
   /// Copie de sécurité du fichier local. Attend la fin des enregistrements
   /// en cours (la copie reflète exactement l'état en mémoire). Garde les
   /// [kNbCopiesSecurite] plus récentes. Retourne le chemin de la copie.
-  Future<String?> _creerCopieSecuriteLocale(String raison) async {
+  Future<String?> _creerCopieSecuriteLocale(String raison,
+      {String? garder}) async {
     try {
       await _saveChain.catchError((_) {});
       final dir = await getApplicationDocumentsDirectory();
@@ -1062,12 +1066,21 @@ extension FraisScolairesServices on FraisScolaires {
       final chemin =
           '${dir.path}/school_fees_data.safety_${_syncHorodatage()}_$raison.json';
       await src.copy(chemin);
-      final copies = await _listerCopiesSecurite(dir);
-      for (int i = 0; i < copies.length - kNbCopiesSecurite; i++) {
-        if (copies[i].path == chemin) continue;
-        try {
-          await copies[i].delete();
-        } catch (_) {}
+      // Les copies « avant déconnexion » sont comptées à part : les copies
+      // faites à chaque sauvegarde ne doivent jamais les faire disparaître.
+      final toutes = await _listerCopiesSecurite(dir);
+      bool deconnexion(File f) => f.path.endsWith('_avant_deconnexion.json');
+      final groupes = <List<File>, int>{
+        toutes.where((f) => !deconnexion(f)).toList(): kNbCopiesSecurite,
+        toutes.where(deconnexion).toList(): kNbCopiesDeconnexion,
+      };
+      for (final MapEntry(key: groupe, value: limite) in groupes.entries) {
+        for (int i = 0; i < groupe.length - limite; i++) {
+          if (groupe[i].path == chemin || groupe[i].path == garder) continue;
+          try {
+            await groupe[i].delete();
+          } catch (_) {}
+        }
       }
       return chemin;
     } catch (_) {
@@ -2482,14 +2495,89 @@ extension FraisScolairesServices on FraisScolaires {
         'error': "Cet export appartient à une autre école ($codeExport).",
       };
     }
+    return _reintegrerDonnees(export, journal: 'import_export');
+  }
 
+  /// Copies de sécurité présentes sur cet ordinateur, de la plus récente à
+  /// la plus ancienne. Chaque entrée : chemin, date, raison, ecole, resume
+  /// (élèves, paiements…). Une copie illisible est signalée (lisible=false).
+  Future<List<Map<String, dynamic>>> listerCopiesSecurite() async {
+    final dir = await getApplicationDocumentsDirectory();
+    final copies = (await _listerCopiesSecurite(dir)).reversed.toList();
+    final res = <Map<String, dynamic>>[];
+    for (final f in copies) {
+      final nom = f.uri.pathSegments.last;
+      final m = RegExp(r'^school_fees_data\.safety_(.+?)_(avant_[a-z_]+)\.json$')
+          .firstMatch(nom);
+      DateTime? date;
+      try {
+        date = await f.lastModified();
+      } catch (_) {}
+      final entree = <String, dynamic>{
+        'chemin': f.path,
+        'nom': nom,
+        'raison': m?.group(2) ?? '',
+        'date': date,
+        'lisible': false,
+      };
+      try {
+        final d = json.decode(await f.readAsString());
+        if (d is Map<String, dynamic> && d['history'] is Map) {
+          entree['lisible'] = true;
+          entree['ecole'] = d['schoolCode'] as String?;
+          entree['resume'] = FraisScolairesServices.resumeDepuisJson(d);
+        }
+      } catch (_) {}
+      res.add(entree);
+    }
+    return res;
+  }
+
+  /// Fait revenir dans cet ordinateur les données d'une copie de sécurité
+  /// (par exemple celle faite juste avant une déconnexion). Même règle que
+  /// l'import d'un export : si l'ordinateur est vide, il reprend la copie
+  /// telle quelle ; sinon FUSION sans rien supprimer, et la prochaine
+  /// sauvegarde envoie au serveur ce qui lui manquait. La copie choisie
+  /// n'est ni modifiée ni supprimée.
+  Future<Map<String, dynamic>> recupererCopieSecurite(String chemin) async {
+    if (_syncBusy) return _syncOccupe();
+    Map<String, dynamic> donnees;
+    try {
+      donnees =
+      json.decode(await File(chemin).readAsString()) as Map<String, dynamic>;
+    } catch (e) {
+      return {'success': false, 'error': 'Copie illisible : $e'};
+    }
+    if (donnees['history'] is! Map) {
+      return {
+        'success': false,
+        'error': "Cette copie ne contient pas de données d'école.",
+      };
+    }
+    final String? codeCopie = donnees['schoolCode'] as String?;
+    if (codeCopie != null &&
+        schoolCode != null &&
+        codeCopie.trim().toUpperCase() != schoolCode!.trim().toUpperCase()) {
+      return {
+        'success': false,
+        'error': "Cette copie appartient à une autre école ($codeCopie).",
+      };
+    }
+    return _reintegrerDonnees(donnees,
+        journal: 'recuperation_copie_securite', garder: chemin);
+  }
+
+  Future<Map<String, dynamic>> _reintegrerDonnees(
+      Map<String, dynamic> export,
+      {required String journal, String? garder}) async {
+    if (_syncBusy) return _syncOccupe();
     _syncBusy = true;
     try {
       await _saveChain.catchError((_) {});
       final avant = resumeSynchronisation();
       final exportResume = FraisScolairesServices.resumeDepuisJson(export);
       _derniereCopieAvantRecuperation =
-          await _creerCopieSecuriteLocale('avant_import');
+          await _creerCopieSecuriteLocale('avant_import', garder: garder);
       final bool vide = avant['eleves'] == 0 &&
           avant['transactions'] == 0 &&
           avant['paiements_autres_frais'] == 0;
@@ -2560,7 +2648,7 @@ extension FraisScolairesServices on FraisScolaires {
         'anomalies': anomalies,
         'bloquant': anomalies.any((a) => a['niveau'] == 'bloquant'),
       };
-      await _journaliserResultat('import_export', res);
+      await _journaliserResultat(journal, res);
       return res;
     } catch (e) {
       return {'success': false, 'error': "Import impossible : $e"};

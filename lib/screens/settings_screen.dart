@@ -1318,6 +1318,174 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  static String _libelleRaisonCopie(String raison) {
+    switch (raison) {
+      case 'avant_deconnexion':
+        return "Avant une déconnexion";
+      case 'avant_recuperation':
+        return "Avant une sauvegarde / récupération";
+      case 'avant_import':
+        return "Avant un import";
+      case 'avant_nettoyage_doublons':
+      case 'avant_reparation_doublons':
+        return "Avant une correction des doublons";
+      default:
+        return "Copie de sécurité";
+    }
+  }
+
+  static String _dateCopie(DateTime? d) {
+    if (d == null) return "date inconnue";
+    String n2(int v) => v.toString().padLeft(2, '0');
+    return "${n2(d.day)}/${n2(d.month)}/${d.year} à ${n2(d.hour)}:${n2(d.minute)}";
+  }
+
+  // ⚡ Fait revenir les données d'une copie de sécurité de cet ordinateur
+  // (ex. après une déconnexion sans sauvegarde). Rien n'est supprimé : les
+  // données de la copie s'ajoutent à celles qui sont déjà là.
+  Future<void> _recupererCopieSecurite() async {
+    setState(() => _syncEnCours = true);
+    List<Map<String, dynamic>> copies;
+    try {
+      copies = await widget.fraisScolaires.listerCopiesSecurite();
+    } catch (e) {
+      copies = [];
+    } finally {
+      if (mounted) setState(() => _syncEnCours = false);
+    }
+    if (!mounted) return;
+    if (copies.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text("Aucune copie de sécurité sur cet ordinateur."),
+        backgroundColor: Colors.orange,
+      ));
+      return;
+    }
+
+    final Map<String, dynamic>? choisie = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Copies de sécurité de cet ordinateur"),
+        content: SizedBox(
+          width: 560,
+          height: 460,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                "Choisissez la copie à récupérer. Pour retrouver le travail "
+                "perdu lors d'une déconnexion, prenez la plus récente "
+                "« Avant une déconnexion ».",
+                style: TextStyle(fontSize: 13, color: Colors.black54),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: copies.length,
+                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final c = copies[i];
+                    final bool lisible = c['lisible'] == true;
+                    final bool deco = c['raison'] == 'avant_deconnexion';
+                    final r = c['resume'] as Map<String, num>?;
+                    final String details = !lisible
+                        ? "Copie illisible"
+                        : "${r?['eleves'] ?? 0} élèves · "
+                        "${r?['transactions'] ?? 0} paiements · "
+                        "${r?['paiements_autres_frais'] ?? 0} paiements "
+                        "d'autres frais"
+                        "${c['ecole'] != null ? ' · école ${c['ecole']}' : ''}";
+                    return ListTile(
+                      enabled: lisible,
+                      leading: Icon(
+                        deco ? Icons.logout : Icons.save_outlined,
+                        color: deco ? Colors.red : Colors.blueGrey,
+                      ),
+                      title: Text(
+                        "${_libelleRaisonCopie(c['raison'] as String)} — "
+                        "${_dateCopie(c['date'] as DateTime?)}",
+                        style: TextStyle(
+                            fontWeight:
+                            deco ? FontWeight.bold : FontWeight.normal),
+                      ),
+                      subtitle: Text(details),
+                      onTap: lisible ? () => Navigator.pop(ctx, c) : null,
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text("Fermer"),
+          ),
+        ],
+      ),
+    );
+    if (choisie == null || !mounted) return;
+
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Récupérer cette copie ?"),
+        content: Text(
+          "Copie : ${_libelleRaisonCopie(choisie['raison'] as String)} — "
+          "${_dateCopie(choisie['date'] as DateTime?)}.\n\n"
+          "Les élèves et paiements de cette copie qui manquent ici vont "
+          "revenir. Rien de ce qui est déjà sur cet ordinateur n'est "
+          "supprimé. Une copie de sécurité est faite avant.\n\n"
+          "Ensuite, cliquez sur « Synchroniser » pour envoyer ces données "
+          "au serveur.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text("Annuler"),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("Récupérer"),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() => _syncEnCours = true);
+    Map<String, dynamic> r;
+    try {
+      r = await widget.fraisScolaires
+          .recupererCopieSecurite(choisie['chemin'] as String);
+    } finally {
+      if (mounted) setState(() => _syncEnCours = false);
+    }
+    if (!mounted) return;
+    if (r['success'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text("❌ ${r['error']}"), backgroundColor: Colors.red),
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("✅ Copie récupérée. Cliquez sur « Synchroniser » pour "
+            "envoyer ces données au serveur."),
+        backgroundColor: Colors.green,
+        duration: Duration(seconds: 6),
+      ),
+    );
+    await afficherResumeSync(context, widget.fraisScolaires, r);
+    if (mounted) {
+      setState(() {
+        selectedYear = widget.fraisScolaires.currentYear;
+      });
+    }
+  }
+
   Future<void> _detectPrinters() async {
     setState(() => _loadingPrinters = true);
     final printers = await EscPosPrinterService.getAvailablePrinters();
@@ -3810,6 +3978,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   icon: const Icon(Icons.upload_file),
                   label: const Text("Importer un export"),
                   onPressed: _syncEnCours ? null : _importerExport,
+                ),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.restore),
+                  label: const Text("Récupérer une copie de sécurité"),
+                  onPressed: _syncEnCours ? null : _recupererCopieSecurite,
                 ),
                 OutlinedButton.icon(
                   icon: const Icon(Icons.people_outline),
