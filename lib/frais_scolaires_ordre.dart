@@ -97,11 +97,15 @@ extension FraisScolairesOrdreMulti on FraisScolaires {
     // ⚡ Élèves en exception (par défaut : comportement d'origine).
     bool inclureExoneres = true,
     bool inclureMontantDifferent = true,
+    // ⚡ Enfants d'agents : faux = élèves de la caisse seulement (listes
+    // générales) ; vrai = enfants d'agents seulement (leur propre liste).
+    bool enfantsAgentsSeulement = false,
   }) {
     final moisTries = trierMoisScolaires(mois);
     if (moisTries.isEmpty) return [];
 
-    Iterable<Eleve> students = currentData.eleves;
+    Iterable<Eleve> students =
+        enfantsAgentsSeulement ? enfantsAgents : elevesCaisse;
     if (sectionFilter != null) {
       students = students.where((e) => e.section == sectionFilter);
     }
@@ -624,7 +628,7 @@ extension FraisScolairesExceptions on FraisScolaires {
 
   List<Eleve> _elevesSelonFiltresExceptions(
       String? sectionFilter, String? classFilter) {
-    Iterable<Eleve> l = currentData.eleves;
+    Iterable<Eleve> l = elevesCaisse;
     if (sectionFilter != null) {
       l = l.where((e) => e.section == sectionFilter);
     }
@@ -1193,7 +1197,7 @@ extension FraisScolairesSyntheseRapport on FraisScolaires {
     final LigneSynthese total = LigneSynthese('TOTAL');
     final List<ExceptionEleve> exceptions = [];
 
-    final eleves = currentData.eleves.where((e) =>
+    final eleves = elevesCaisse.where((e) =>
     (sectionFilter == null || e.section == sectionFilter) &&
         (classFilter == null || e.classe == classFilter));
 

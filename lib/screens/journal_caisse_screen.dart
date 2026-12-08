@@ -251,10 +251,12 @@ class JournalCaisseCalcul {
     // ----------------------------------------------------------------------
     // 1. FRAIS SCOLAIRES : regroupement des transactions en versements
     // ----------------------------------------------------------------------
+    // ⚡ Enfants d'agents exclus : leur argent est déposé à
+    // l'administration, il n'entre pas dans la caisse.
     final List<MapEntry<Eleve, bool>> eleves = [
-      for (final e in fs.currentData.eleves) MapEntry(e, false),
+      for (final e in fs.elevesCaisse) MapEntry(e, false),
       if (archives)
-        for (final e in fs.elevesSupprimesData.eleves) MapEntry(e, true),
+        for (final e in fs.elevesSupprimesCaisse) MapEntry(e, true),
     ];
 
     for (final entry in eleves) {
@@ -400,8 +402,9 @@ class JournalCaisseCalcul {
     // 2. AUTRES FRAIS (un paiement = un versement)
     // ----------------------------------------------------------------------
     if (autresFrais) {
-      final paiements = fs.autresFraisPaiementsByYear[fs.currentYear] ??
-          const <AutreFraisPaiement>[];
+      final paiements = fs.paiementsAutresFraisCaisse(
+          fs.autresFraisPaiementsByYear[fs.currentYear] ??
+              const <AutreFraisPaiement>[]);
       for (final p in paiements) {
         if (!dansPeriodeDate(p.date)) continue;
         final Eleve? e = fs.trouverEleveParId(p.eleveId);
@@ -486,8 +489,12 @@ class JournalCaisseCalcul {
 
     final List<OperationCaisse> annulations = [];
     final List<OperationCaisse> modifications = [];
+    // ⚡ Les annulations / modifications concernant les enfants d'agents ne
+    // touchent pas la caisse (argent déposé à l'administration).
+    final Set<String> idsAgents = fs.idsEnfantsAgents;
     for (final a in fs.adminAuditLog) {
       if (!auditRetenu(a)) continue;
+      if (idsAgents.contains(a.eleveId)) continue;
       if (a.action == 'annulation' && a.montantAvant > 0) {
         annulations.add(OperationCaisse(
           a.date,

@@ -27,6 +27,7 @@ import 'messagerie_screen.dart';
 import 'receipt_layout_screen.dart';
 // ⚡ NOUVEAU — Retenues sur paiements (avant répartition par pourcentages)
 import 'retenues_screen.dart';
+import 'enfants_agents_screen.dart';
 import 'sync_protection.dart';
 // ⚡ NOUVEAU — notifications en haut à droite (toutes les pages)
 import '../services/notifications_ecole.dart';
@@ -671,6 +672,16 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                       builder: (_) => ReceiptLayoutScreen(
                           fraisScolaires: fraisScolaires),
                     ),
+                  ),
+                ),
+                // ⚡ Enfants des agents : argent déposé à l'administration,
+                // hors caisse, avec leurs propres listes et rapports.
+                if (!comm)
+                _buildCard(
+                  Icons.badge,
+                  "Enfants des agents",
+                      () => _openAndRefresh(
+                    EnfantsAgentsScreen(fraisScolaires: fraisScolaires),
                   ),
                 ),
                 if (!comm)

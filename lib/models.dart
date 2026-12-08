@@ -21,6 +21,17 @@ class Eleve {
 
   String? moisDebloque;
 
+  // ⚡ ENFANT D'AGENT — enfant d'un agent de l'école (professeur, personnel…).
+  // Ses frais ne passent PAS par la caisse : l'argent est déposé directement
+  // à l'administration. L'élève reste dans la liste des élèves, ses reçus
+  // sortent normalement et ses parents reçoivent la confirmation, mais son
+  // argent n'est compté dans AUCUN total de la caisse ni des rapports
+  // généraux (il a son propre rapport). Écrit dans le JSON seulement s'il
+  // vaut vrai (anciennes sauvegardes inchangées).
+  bool enfantAgent;
+  String agentNom;
+  String agentFonction;
+
   Eleve({
     required this.id,
     required this.nom,
@@ -37,6 +48,9 @@ class Eleve {
     this.montantMensuelPersonnalise,
     Map<String, double>? exceptionsMoisPersonnalisees,
     this.moisDebloque,
+    this.enfantAgent = false,
+    this.agentNom = '',
+    this.agentFonction = '',
   })  : customFields = customFields ?? {},
         exceptionsMoisPersonnalisees = exceptionsMoisPersonnalisees ?? {};
 
@@ -66,6 +80,9 @@ class Eleve {
     'montantMensuelPersonnalise': montantMensuelPersonnalise,
     'exceptionsMoisPersonnalisees': exceptionsMoisPersonnalisees,
     'moisDebloque': moisDebloque,
+    if (enfantAgent) 'enfantAgent': true,
+    if (agentNom.trim().isNotEmpty) 'agentNom': agentNom,
+    if (agentFonction.trim().isNotEmpty) 'agentFonction': agentFonction,
   };
 
   factory Eleve.fromJson(Map<String, dynamic> json) {
@@ -92,6 +109,9 @@ class Eleve {
             MapEntry(key.toString(), (value as num).toDouble()),
       ),
       moisDebloque: json['moisDebloque'] as String?,
+      enfantAgent: json['enfantAgent'] == true,
+      agentNom: json['agentNom']?.toString() ?? '',
+      agentFonction: json['agentFonction']?.toString() ?? '',
     )
       ..paid = Map<String, double>.from(json['paid'] ?? {})
       ..transactions = (json['transactions'] as List? ?? [])

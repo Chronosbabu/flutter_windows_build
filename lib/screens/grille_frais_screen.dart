@@ -941,15 +941,15 @@ class _GrilleFraisScreenState extends State<GrilleFraisScreen>
 
   Widget _buildAutreFraisCard(AutreFrais frais) {
 
-    final eligibles = fs.getEligibleStudentsForAutreFrais(frais);
-
-    final paiements = fs
-
-        .getAutresFraisPaiementsForYear()
-
-        .where((p) => p.autreFraisId == frais.id)
-
+    // ⚡ Enfants d'agents exclus : leur argent est à l'administration.
+    final eligibles = fs
+        .getEligibleStudentsForAutreFrais(frais)
+        .where((e) => !e.enfantAgent)
         .toList();
+
+    final paiements = fs.paiementsAutresFraisCaisse(fs
+        .getAutresFraisPaiementsForYear()
+        .where((p) => p.autreFraisId == frais.id));
 
     final nbPayes = paiements.length;
 

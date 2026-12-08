@@ -714,10 +714,12 @@ class _AutresFraisScreenState extends State<AutresFraisScreen> {
 
   List<AutreFraisPaiement> _paiementsDuFraisSelectionne() {
     if (selectedFrais == null) return [];
-    return widget.fraisScolaires
+    // ⚡ Les paiements des enfants d'agents (argent à l'administration) ne
+    // sont pas comptés dans les totaux de la caisse.
+    return widget.fraisScolaires.paiementsAutresFraisCaisse(widget
+        .fraisScolaires
         .getAutresFraisPaiementsForYear()
-        .where((p) => p.autreFraisId == selectedFrais!.id)
-        .toList();
+        .where((p) => p.autreFraisId == selectedFrais!.id));
   }
 
   Map<String, double> _totalsByClasseForSelected() {

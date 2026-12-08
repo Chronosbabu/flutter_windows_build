@@ -24,6 +24,7 @@ part 'frais_scolaires_ordre.dart';
 part 'frais_scolaires_messagerie.dart';
 part 'frais_scolaires_retenues.dart';
 part 'frais_scolaires_doublons.dart';
+part 'frais_scolaires_agents.dart';
 const String serverUrl = "https://jsinf.onrender.com";
 
 // ⚡ NOUVEAU — état d'une tranche pour un élève, calculé à partir du cumul
@@ -176,6 +177,56 @@ class FraisScolaires {
   }
 
   bool _isFlushingReceiptQueue = false;
+
+  // ==========================================================================
+  // ⚡ ENFANTS DES AGENTS — leur argent est déposé à l'administration, pas à
+  // la caisse. Ils restent dans la liste des élèves (reçus, application des
+  // parents) mais sont exclus de TOUS les totaux de la caisse, des rapports
+  // généraux, des listes d'ordre et des montants attendus. Ils ont leur
+  // propre écran et leurs propres rapports (frais_scolaires_agents.dart).
+  // ==========================================================================
+
+  /// Élèves de l'année en cours dont l'argent passe par la caisse.
+  List<Eleve> get elevesCaisse =>
+      currentData.eleves.where((e) => !e.enfantAgent).toList();
+
+  /// Élèves supprimés (archivés) dont l'argent passait par la caisse.
+  List<Eleve> get elevesSupprimesCaisse =>
+      elevesSupprimesData.eleves.where((e) => !e.enfantAgent).toList();
+
+  /// Élèves actifs + archivés comptés dans la caisse.
+  List<Eleve> get tousElevesCaisse =>
+      [...elevesCaisse, ...elevesSupprimesCaisse];
+
+  /// Enfants d'agents de l'année en cours.
+  List<Eleve> get enfantsAgents =>
+      currentData.eleves.where((e) => e.enfantAgent).toList();
+
+  /// Identifiants de tous les enfants d'agents (toutes années, archives
+  /// comprises) : sert à écarter leurs paiements d'autres frais de la caisse.
+  Set<String> get idsEnfantsAgents => {
+        for (final e in currentData.eleves)
+          if (e.enfantAgent && e.id.isNotEmpty) e.id,
+        for (final e in elevesSupprimesData.eleves)
+          if (e.enfantAgent && e.id.isNotEmpty) e.id,
+        for (final y in history.values)
+          for (final e in y.eleves)
+            if (e.enfantAgent && e.id.isNotEmpty) e.id,
+      };
+
+  /// Vrai si ce paiement d'autre frais passe par la caisse (faux pour un
+  /// enfant d'agent : l'argent est à l'administration).
+  bool paiementAutreFraisEnCaisse(AutreFraisPaiement p,
+      [Set<String>? ids]) =>
+      !(ids ?? idsEnfantsAgents).contains(p.eleveId);
+
+  /// Garde seulement les paiements d'autres frais qui passent par la caisse.
+  List<AutreFraisPaiement> paiementsAutresFraisCaisse(
+      Iterable<AutreFraisPaiement> paiements) {
+    final ids = idsEnfantsAgents;
+    if (ids.isEmpty) return paiements.toList();
+    return paiements.where((p) => !ids.contains(p.eleveId)).toList();
+  }
 
   final List<String> months = [
     'Septembre', 'Octobre', 'Novembre', 'Decembre',
@@ -916,6 +967,9 @@ class FraisScolaires {
       photoBase64:   eleve.photoBase64,
       customFields:  Map<String, String>.from(eleve.customFields),
       montantMensuelPersonnalise: eleve.montantMensuelPersonnalise,
+      enfantAgent:   eleve.enfantAgent,
+      agentNom:      eleve.agentNom,
+      agentFonction: eleve.agentFonction,
     );
   }
 
@@ -1021,11 +1075,12 @@ class FraisScolaires {
     };
   }
 
+  // ⚡ Élèves comptés dans la caisse (enfants d'agents exclus).
   List<Eleve> getStudentsBySection(String section) =>
-      currentData.eleves.where((e) => e.section == section).toList();
+      elevesCaisse.where((e) => e.section == section).toList();
 
   List<Eleve> getStudentsByClass(String classe) =>
-      currentData.eleves.where((e) => e.classe == classe).toList();
+      elevesCaisse.where((e) => e.classe == classe).toList();
 
   List<Eleve> getStudentsBySectionAndClass(
       String? section, String? classe) {
@@ -1142,10 +1197,10 @@ class FraisScolaires {
 
   Map<String, double> getTotalBySection() {
     final totals = <String, double>{};
-    for (var e in currentData.eleves) {
+    for (var e in elevesCaisse) {
       totals[e.section] = (totals[e.section] ?? 0) + getStudentTotalPaid(e);
     }
-    for (var e in elevesSupprimesData.eleves) {
+    for (var e in elevesSupprimesCaisse) {
       totals[e.section] = (totals[e.section] ?? 0) + getStudentTotalPaid(e);
     }
     return totals;
@@ -1153,11 +1208,11 @@ class FraisScolaires {
 
   Map<String, double> getTotalByClass() {
     final totals = <String, double>{};
-    for (var e in currentData.eleves) {
+    for (var e in elevesCaisse) {
       final key = "${e.section} - ${e.classe}";
       totals[key] = (totals[key] ?? 0) + getStudentTotalPaid(e);
     }
-    for (var e in elevesSupprimesData.eleves) {
+    for (var e in elevesSupprimesCaisse) {
       final key = "${e.section} - ${e.classe}";
       totals[key] = (totals[key] ?? 0) + getStudentTotalPaid(e);
     }
@@ -1169,25 +1224,25 @@ class FraisScolaires {
           0.0,
               (sum, m) =>
           sum +
-              currentData.eleves.fold(
+              elevesCaisse.fold(
                   0.0, (s, e) => s + (e.paid[m] ?? 0)) +
-              elevesSupprimesData.eleves.fold(
+              elevesSupprimesCaisse.fold(
                   0.0, (s, e) => s + (e.paid[m] ?? 0)));
 
   double getCurrentMonthTotalCollected() {
     final idx = _schoolMonthIndexForToday();
     if (idx < 0 || idx >= months.length) return 0.0;
     final moisCourant = months[idx];
-    return currentData.eleves
+    return elevesCaisse
         .fold(0.0, (sum, e) => sum + (e.paid[moisCourant] ?? 0)) +
-        elevesSupprimesData.eleves
+        elevesSupprimesCaisse
             .fold(0.0, (sum, e) => sum + (e.paid[moisCourant] ?? 0));
   }
 
   Map<String, double> getMoneyCollectedTodayBySection() {
     final today = DateTime.now().toString().split(' ')[0];
     final Map<String, double> result = {};
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       double sumToday = 0;
       for (final t in e.transactions) {
         if (t['date'] == today) {
@@ -1206,7 +1261,7 @@ class FraisScolaires {
     if (idx < 0 || idx >= months.length) return {};
     final moisCourant = months[idx];
     final Map<String, double> result = {};
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final montant = e.paid[moisCourant] ?? 0;
       if (montant != 0) {
         result[e.section] = (result[e.section] ?? 0) + montant;
@@ -1231,7 +1286,7 @@ class FraisScolaires {
 
   List<Eleve> getPaidStudentsToday() {
     final today = DateTime.now().toString().split(' ')[0];
-    return currentData.eleves
+    return elevesCaisse
         .where((e) => e.transactions.any((t) => t['date'] == today))
         .toList();
   }
@@ -1240,7 +1295,7 @@ class FraisScolaires {
     final idx = _schoolMonthIndexForToday();
     if (idx < 0 || idx >= months.length) return [];
     final moisCourant = months[idx];
-    return currentData.eleves
+    return elevesCaisse
         .where((e) =>
     e.paid.containsKey(moisCourant) &&
         e.paid[moisCourant]! > 0)
@@ -1254,7 +1309,7 @@ class FraisScolaires {
     String? classFilter,
   }) {
     final List<Map<String, dynamic>> result = [];
-    for (final e in currentData.eleves) {
+    for (final e in elevesCaisse) {
       if (sectionFilter != null && e.section != sectionFilter) continue;
       if (classFilter != null && e.classe != classFilter) continue;
       for (final t in e.transactions) {
@@ -1528,7 +1583,7 @@ class FraisScolaires {
       0.0,
           (sum, m) =>
       sum +
-          (history[y]?.eleves.fold<double>(
+          (history[y]?.eleves.where((e) => !e.enfantAgent).fold<double>(
               0.0, (s, e) => s + (e.paid[m] ?? 0)) ??
               0.0),
     );
@@ -2819,6 +2874,7 @@ class FraisScolaires {
     final payes = <AutreFraisRecouvrementLigne>[];
     final nonPayes = <AutreFraisRecouvrementLigne>[];
     for (final e in getEligibleStudentsForAutreFrais(frais)) {
+      if (e.enfantAgent) continue; // ⚡ suivis dans leur propre rapport
       if (section != null && e.section != section) continue;
       if (classe != null && e.classe != classe) continue;
       final statut = getStatutAutreFrais(frais, e, year: year);
@@ -3051,6 +3107,7 @@ class FraisScolaires {
     final payes = <AutreFraisRecouvrementLigne>[];
     final nonPayes = <AutreFraisRecouvrementLigne>[];
     for (final e in getEligibleStudentsForAutreFrais(frais)) {
+      if (e.enfantAgent) continue; // ⚡ suivis dans leur propre rapport
       if (section != null && e.section != section) continue;
       if (classe != null && e.classe != classe) continue;
       final statut = getStatutAutreFrais(frais, e, year: year);
@@ -3639,9 +3696,8 @@ class FraisScolaires {
 
   List<AutreFraisPaiement> getAutresFraisPaiementsPourPeriode(String period,
       [String? year]) {
-    return getAutresFraisPaiementsForYear(year)
-        .where((p) => paiementAutreFraisDansPeriode(p, period))
-        .toList();
+    return paiementsAutresFraisCaisse(getAutresFraisPaiementsForYear(year)
+        .where((p) => paiementAutreFraisDansPeriode(p, period)));
   }
 
   double getTotalPaidForAutreFrais(
@@ -3652,11 +3708,13 @@ class FraisScolaires {
         String period = 'year',
       }) {
     final y = year ?? currentYear;
+    final Set<String> idsAgents = idsEnfantsAgents;
     Iterable<AutreFraisPaiement> paiements =
     (autresFraisPaiementsByYear[y] ?? [])
         .where((p) =>
     p.autreFraisId == frais.id &&
-        paiementAutreFraisDansPeriode(p, period));
+        paiementAutreFraisDansPeriode(p, period) &&
+        paiementAutreFraisEnCaisse(p, idsAgents));
 
     if (sectionFilter != null || classFilter != null) {
       paiements = paiements.where((p) {
@@ -3845,7 +3903,7 @@ class FraisScolaires {
     String? sousSectionLabel,
     String? classe,
   }) {
-    List<Eleve> students = currentData.eleves;
+    List<Eleve> students = elevesCaisse;
     if (option != null) {
       students = students.where((e) => e.section == option).toList();
     }
@@ -3890,7 +3948,7 @@ class FraisScolaires {
     String? sectionFilter,
     String? classFilter,
   }) {
-    List<Eleve> students = currentData.eleves;
+    List<Eleve> students = elevesCaisse;
     if (sectionFilter != null) {
       students = students.where((e) => e.section == sectionFilter).toList();
     }

@@ -3608,11 +3608,12 @@ class _PreuvesCalcul {
       result.add(MapEntry(e, arch));
     }
 
-    for (final e in fs.currentData.eleves) {
+    // ⚡ Enfants d'agents exclus (argent déposé à l'administration).
+    for (final e in fs.elevesCaisse) {
       ajouter(e, false);
     }
     if (archives) {
-      for (final e in fs.elevesSupprimesData.eleves) {
+      for (final e in fs.elevesSupprimesCaisse) {
         ajouter(e, true);
       }
     }

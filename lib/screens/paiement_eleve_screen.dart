@@ -962,6 +962,9 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
     }
 
     final confirmed = _isReceiptConfirmed(transaction);
+    // ⚡ Enfant d'agent : l'argent est à l'administration, pas à la caisse.
+    // L'école réimprime et annule directement, sans autorisation.
+    final bool agent = eleve.enfantAgent;
     showModalBottomSheet(
       context: context,
       builder: (ctx) => SafeArea(
@@ -975,7 +978,37 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
                 _modifierDatePaiement(eleve, transaction, mois);
               },
             ),
-            if (confirmed)
+            if (agent) ...[
+              ListTile(
+                leading: const Icon(Icons.print, color: Colors.indigo),
+                title: const Text("Réimprimer le reçu"),
+                subtitle: const Text("Enfant d'agent : sans autorisation"),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  final ok = await widget.fraisScolaires
+                      .forceReprintTransactionReceipt(
+                      eleve: eleve, transaction: transaction);
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(ok
+                        ? "🖨️ Reçu réimprimé."
+                        : "Aucune imprimante disponible."),
+                    backgroundColor: ok ? Colors.green : Colors.orange,
+                  ));
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text("Annuler ce paiement"),
+                subtitle: const Text(
+                    "Enfant d'agent : annulation directe, sans autorisation"),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _annulerPaiementEnfantAgent(eleve, transaction, mois);
+                },
+              ),
+            ],
+            if (!agent && confirmed)
               ListTile(
                 leading: const Icon(Icons.print, color: Colors.indigo),
                 title: const Text("Demander une réimpression (duplicata)"),
@@ -985,26 +1018,68 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
                       type: 'reprint', eleve: eleve, transaction: transaction, mois: mois);
                 },
               ),
-            ListTile(
-              leading: const Icon(Icons.edit, color: Colors.blue),
-              title: const Text("Demander une modification"),
-              onTap: () {
-                Navigator.pop(ctx);
-                _promptModifyAmount(eleve, transaction, mois);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.delete_forever, color: Colors.red),
-              title: const Text("Demander une annulation"),
-              onTap: () {
-                Navigator.pop(ctx);
-                _confirmRequestCancel(eleve, transaction, mois);
-              },
-            ),
+            if (!agent)
+              ListTile(
+                leading: const Icon(Icons.edit, color: Colors.blue),
+                title: const Text("Demander une modification"),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _promptModifyAmount(eleve, transaction, mois);
+                },
+              ),
+            if (!agent)
+              ListTile(
+                leading: const Icon(Icons.delete_forever, color: Colors.red),
+                title: const Text("Demander une annulation"),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _confirmRequestCancel(eleve, transaction, mois);
+                },
+              ),
           ],
         ),
       ),
     );
+  }
+
+  /// ⚡ Annulation directe d'un paiement d'enfant d'agent (pas de demande au
+  /// promoteur : cet argent n'est pas dans la caisse).
+  Future<void> _annulerPaiementEnfantAgent(
+      Eleve eleve, Map<String, dynamic> transaction, String mois) async {
+    final montant = (transaction['amount'] as num?)?.toDouble() ?? 0;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("Annuler ce paiement"),
+        content: Text(
+          "Annuler le paiement de ${formatMontant(montant)} FC pour \"$mois\" "
+              "de ${eleve.nom} ${eleve.postNom} ${eleve.prenom} (enfant "
+              "d'agent) ?\n\nLe mois redevient non payé et le parent verra "
+              "la correction dans son application. La caisse n'est pas "
+              "touchée. L'annulation est notée dans le journal d'audit.",
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text("Non")),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.red, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text("Annuler le paiement"),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await widget.fraisScolaires
+        .annulerPaiementEnfantAgent(eleve: eleve, transaction: transaction);
+    if (!mounted) return;
+    _filterEleves();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text("✅ Paiement de ${formatMontant(montant)} FC annulé."),
+      backgroundColor: Colors.green,
+    ));
   }
 
   void _confirmRequestCancel(
@@ -1747,7 +1822,8 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
                           '${_datesPaiementsLabel(eleve)}'
                           '${eleve.montantMensuelPersonnalise != null ? '\n⭐ Montant personnalisé : ${eleve.montantMensuelPersonnalise!.toStringAsFixed(0)} FC/mois' : ''}'
                           '${eleve.exceptionsMoisPersonnalisees.isNotEmpty ? '\n⭐ ${eleve.exceptionsMoisPersonnalisees.length} mois en exception' : ''}'
-                          '${moisDebloqueActif != null ? '\n🔓 Mois déverrouillé : $moisDebloqueActif' : ''}',
+                          '${moisDebloqueActif != null ? '\n🔓 Mois déverrouillé : $moisDebloqueActif' : ''}'
+                          '${eleve.enfantAgent ? '\n👔 Enfant d\'agent${eleve.agentNom.trim().isNotEmpty ? ' (${eleve.agentNom.trim()})' : ''} — argent déposé à l\'administration, hors caisse' : ''}',
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -2400,6 +2476,26 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
                             "\"$mois\", puis le surplus sera réparti sur "
                             "\"${premierPrioritaire ?? ''}\" et les mois suivants.",
                         style: const TextStyle(color: Colors.indigo, fontSize: 11.5),
+                      ),
+                    ),
+                  ),
+                if (eleve.enfantAgent)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.brown.withAlpha(20),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: Colors.brown),
+                      ),
+                      child: const Text(
+                        "👔 Enfant d'agent : ce paiement confirme l'argent "
+                            "déposé à l'administration. Le reçu sort "
+                            "normalement et le parent est prévenu, mais le "
+                            "montant n'entre PAS dans la caisse ni dans les "
+                            "rapports généraux.",
+                        style: TextStyle(color: Colors.brown, fontSize: 11.5),
                       ),
                     ),
                   ),

@@ -96,7 +96,7 @@ extension FraisScolairesRapports on FraisScolaires {
     if (!_rapportPersonnaliseEnVigueur) return const DifferenceRapport();
     final Map<String, double> parSection = {};
     final Map<String, Map<String, double>> parClasse = {};
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final double paye =
       months.fold<double>(0.0, (s, m) => s + (e.paid[m] ?? 0.0));
       if (paye == 0) continue;
@@ -113,7 +113,7 @@ extension FraisScolairesRapports on FraisScolaires {
   double _totalAnneeRapport() {
     if (!_rapportPersonnaliseEnVigueur) return getYearTotalCollected();
     double total = 0.0;
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final double paye =
       months.fold<double>(0.0, (s, m) => s + (e.paid[m] ?? 0.0));
       total += _versMontantRapportEleve(e, paye);
@@ -128,7 +128,7 @@ extension FraisScolairesRapports on FraisScolaires {
     if (idx < 0 || idx >= months.length) return 0.0;
     final moisCourant = months[idx];
     double total = 0.0;
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       total += _versMontantRapportEleve(e, e.paid[moisCourant] ?? 0.0);
     }
     return total;
@@ -138,7 +138,7 @@ extension FraisScolairesRapports on FraisScolaires {
   List<double> _evolutionMensuelleRapport() {
     if (!_rapportPersonnaliseEnVigueur) return getMonthlyEvolution();
     return months
-        .map((m) => currentData.eleves.fold<double>(
+        .map((m) => elevesCaisse.fold<double>(
         0.0,
             (sum, e) =>
         sum + _versMontantRapportEleve(e, e.paid[m] ?? 0.0)))
@@ -149,7 +149,7 @@ extension FraisScolairesRapports on FraisScolaires {
   /// dans la partie « Dépenses » du rapport.
   Map<String, double> _collecteParSectionRapport(String period) {
     final Map<String, double> result = {};
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final double montant =
       _versMontantRapportEleve(e, _getStudentAmountForPeriod(e, period));
       if (period != 'year' && montant == 0) continue;
@@ -187,7 +187,7 @@ extension FraisScolairesRapports on FraisScolaires {
 
   /// Élèves (année en cours) ayant payé quelque chose pour le mois donné.
   List<Eleve> _elevesAyantPayeMois(String mois) {
-    return currentData.eleves
+    return elevesCaisse
         .where((e) => (e.paid[mois] ?? 0) > 0)
         .toList();
   }
@@ -198,21 +198,21 @@ extension FraisScolairesRapports on FraisScolaires {
   double _totalCollecteMois(String mois) {
     if (_rapportPersonnaliseEnVigueur) {
       double total = 0.0;
-      for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+      for (final e in tousElevesCaisse) {
         total += _versMontantRapportEleve(e, e.paid[mois] ?? 0.0);
       }
       return total;
     }
-    return currentData.eleves
+    return elevesCaisse
         .fold(0.0, (sum, e) => sum + (e.paid[mois] ?? 0)) +
-        elevesSupprimesData.eleves
+        elevesSupprimesCaisse
             .fold(0.0, (sum, e) => sum + (e.paid[mois] ?? 0));
   }
 
   /// Collecte par section pour un mois scolaire donné.
   Map<String, double> _collecteMoisParSection(String mois) {
     final Map<String, double> result = {};
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final montant = _versMontantRapportEleve(e, e.paid[mois] ?? 0.0);
       if (montant != 0) {
         result[e.section] = (result[e.section] ?? 0) + montant;
@@ -594,10 +594,7 @@ extension FraisScolairesRapports on FraisScolaires {
 
     // Effectif des élèves ayant payé, par section (actifs + archivés).
     final Map<String, int> payeursParSection = {};
-    for (final e in [
-      ...currentData.eleves,
-      ...elevesSupprimesData.eleves,
-    ]) {
+    for (final e in tousElevesCaisse) {
       if (!concerne(e) || !aPaye(e)) continue;
       payeursParSection[e.section] = (payeursParSection[e.section] ?? 0) + 1;
     }
@@ -2444,7 +2441,7 @@ extension FraisScolairesRapports on FraisScolaires {
         countLabel = "ont payé ce mois-ci";
       }
     } else {
-      students = currentData.eleves;
+      students = elevesCaisse;
       title    = "RAPPORT ANNUEL";
       countLabel = "figurent dans ce rapport";
     }
@@ -2614,7 +2611,7 @@ extension FraisScolairesRapports on FraisScolaires {
     )
         : null;
     double payeArchivesSynthese = 0;
-    for (final e in elevesSupprimesData.eleves) {
+    for (final e in elevesSupprimesCaisse) {
       if (sectionFilter != null && e.section != sectionFilter) continue;
       if (classFilter != null && e.classe != classFilter) continue;
       for (final m in moisSynthese) {
@@ -3217,7 +3214,9 @@ extension FraisScolairesRapports on FraisScolaires {
     };
     final bool modeFusion = cleGroupe != null || autreFraisId != null;
 
-    List<AutreFraisPaiement> paiementsAnnee = getAutresFraisPaiementsForYear();
+    // ⚡ Paiements des enfants d'agents exclus (argent à l'administration).
+    List<AutreFraisPaiement> paiementsAnnee =
+        paiementsAutresFraisCaisse(getAutresFraisPaiementsForYear());
     if (modeFusion) {
       final String? cleFinale = cleGroupe;
       paiementsAnnee = paiementsAnnee.where((p) {
@@ -3416,7 +3415,7 @@ extension FraisScolairesRapports on FraisScolaires {
       }
 
       final Set<String> elevesExamines = {};
-      for (final e in currentData.eleves) {
+      for (final e in elevesCaisse) {
         if (sectionFilter != null && e.section != sectionFilter) continue;
         if (classFilter != null && e.classe != classFilter) continue;
         final AutreFrais? fraisApplicable = fraisApplicablePour(e);

@@ -1112,7 +1112,8 @@ class _StudentListScreenState extends State<StudentListScreen> {
         subtitle: Text(
             "${e.section} - ${e.classe}"
                 "${age.isNotEmpty ? "  |  Âge : $age" : ""}"
-                "${anniversaireProche.isNotEmpty ? "  |  $anniversaireProche" : ""}"),
+                "${anniversaireProche.isNotEmpty ? "  |  $anniversaireProche" : ""}"
+                "${e.enfantAgent ? "\n👔 Enfant d'agent${e.agentNom.trim().isNotEmpty ? " (${e.agentNom.trim()})" : ""}" : ""}"),
         trailing: Text(
           e.id,
           style: const TextStyle(
@@ -3440,17 +3441,21 @@ class _PaiementsEleveSupprimeDialogState
     final double montant = (t['amount'] as num?)?.toDouble() ?? 0.0;
     final String mois = t['mois']?.toString() ?? '';
     final String date = t['date']?.toString() ?? '';
+    // ⚡ Enfant d'agent : annulation directe, sans mot de passe (l'argent
+    // est à l'administration, pas dans la caisse).
+    final bool agent = eleve.enfantAgent;
 
-    final bool pwd = await widget.verifyAdminPassword();
-    if (!pwd) return;
+    if (!agent) {
+      final bool pwd = await widget.verifyAdminPassword();
+      if (!pwd) return;
+    }
 
     final bool ok = await _confirmer(
       titre: "Annuler ce paiement",
       message: "Vous allez annuler le paiement de ${formatMontant(montant)} FC "
           "($mois, $date) de ${eleve.nom} ${eleve.postNom} ${eleve.prenom}.\n\n"
-          "Ce montant sera RETIRÉ de la caisse de l'école (montant global, "
-          "section, classe, rapports). Cette action est enregistrée dans le "
-          "journal d'audit.\n\n"
+          "${agent ? "Enfant d'agent : cet argent est à l'administration, la caisse n'est pas touchée. " : "Ce montant sera RETIRÉ de la caisse de l'école (montant global, section, classe, rapports). "}"
+          "Cette action est enregistrée dans le journal d'audit.\n\n"
           "Pensez ensuite à sauvegarder sur le serveur.",
       boutonLabel: "Annuler le paiement",
     );
@@ -3458,7 +3463,11 @@ class _PaiementsEleveSupprimeDialogState
 
     setState(() => busy = true);
     try {
-      await fs.cancelTransaction(eleve: eleve, transaction: t);
+      if (agent) {
+        await fs.annulerPaiementEnfantAgent(eleve: eleve, transaction: t);
+      } else {
+        await fs.cancelTransaction(eleve: eleve, transaction: t);
+      }
       _snack("✅ Paiement de ${formatMontant(montant)} FC annulé. "
           "Pensez à sauvegarder sur le serveur.");
     } catch (e) {
@@ -3472,8 +3481,11 @@ class _PaiementsEleveSupprimeDialogState
     final double total = fs.getStudentTotalPaid(eleve);
     if (eleve.transactions.isEmpty && total <= 0.5) return;
 
-    final bool pwd = await widget.verifyAdminPassword();
-    if (!pwd) return;
+    // ⚡ Enfant d'agent : pas de mot de passe (argent hors caisse).
+    if (!eleve.enfantAgent) {
+      final bool pwd = await widget.verifyAdminPassword();
+      if (!pwd) return;
+    }
 
     final bool ok = await _confirmer(
       titre: "Annuler tous les paiements de scolarité",

@@ -161,7 +161,7 @@ extension FraisScolairesRetenues on FraisScolaires {
   Map<String, double> retenuesParSection(String period, {String? mois}) {
     final Map<String, double> res = {};
     if (!aDesRetenuesActives) return res;
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final double r = retenueEleve(e, period, mois: mois);
       if (r != 0) res[e.section] = (res[e.section] ?? 0) + r;
     }
@@ -179,8 +179,8 @@ extension FraisScolairesRetenues on FraisScolaires {
   double retenuePourSectionPeriode(String section, String period) {
     if (!aDesRetenuesActives) return 0.0;
     final List<Eleve> source = period == 'year'
-        ? currentData.eleves
-        : [...currentData.eleves, ...elevesSupprimesData.eleves];
+        ? elevesCaisse
+        : tousElevesCaisse;
     double total = 0.0;
     for (final e in source) {
       if (e.section == section) total += retenueEleve(e, period);
@@ -197,7 +197,7 @@ extension FraisScolairesRetenues on FraisScolaires {
       {String? mois}) {
     final Map<String, double> res = {};
     if (!aDesRetenuesActives) return res;
-    for (final e in [...currentData.eleves, ...elevesSupprimesData.eleves]) {
+    for (final e in tousElevesCaisse) {
       final double r = _retenueRapportEleve(e, period, mois);
       if (r != 0) res[e.section] = (res[e.section] ?? 0) + r;
     }
@@ -221,7 +221,7 @@ extension FraisScolairesRetenues on FraisScolaires {
     double total = 0.0;
     if (aDesRetenuesActives) {
       final List<Eleve> source = eleves ??
-          [...currentData.eleves, ...elevesSupprimesData.eleves];
+          tousElevesCaisse;
       for (final e in source) {
         for (final t in _entreesPaiementEleve(e)) {
           if (!_entreeDansPeriode(t, period, mois)) continue;

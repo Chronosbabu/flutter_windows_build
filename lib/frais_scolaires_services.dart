@@ -153,10 +153,12 @@ extension FraisScolairesServices on FraisScolaires {
     moneyTodayBySection.values.fold(0.0, (sum, v) => sum + v);
 
     final Set<String> idsFraisExistants = autresFrais.map((f) => f.id).toSet();
+    // ⚡ Les paiements des enfants d'agents (argent déposé à
+    // l'administration) ne sont pas comptés dans la caisse.
     final List<AutreFraisPaiement> paiementsValides =
-    (autresFraisPaiementsByYear[currentYear] ?? <AutreFraisPaiement>[])
-        .where((p) => idsFraisExistants.contains(p.autreFraisId))
-        .toList();
+    paiementsAutresFraisCaisse(
+        (autresFraisPaiementsByYear[currentYear] ?? <AutreFraisPaiement>[])
+            .where((p) => idsFraisExistants.contains(p.autreFraisId)));
 
     double moneyTodayAutresFrais = 0;
     for (final p in paiementsValides) {
@@ -2977,6 +2979,12 @@ extension FraisScolairesServices on FraisScolaires {
       e.nom, e.postNom, e.prenom, e.pereNom, e.mereNom, e.adresse,
       e.dateNaissance, e.photoBase64 ?? '',
       [for (final k in champs) [k, e.customFields[k]]],
+      // ⚡ Enfant d'agent : ajouté SEULEMENT s'il est renseigné, pour que
+      // l'empreinte des autres élèves ne change pas.
+      if (e.enfantAgent ||
+          e.agentNom.trim().isNotEmpty ||
+          e.agentFonction.trim().isNotEmpty)
+        ['agent', e.enfantAgent, e.agentNom, e.agentFonction],
     ]));
   }
 
@@ -3438,7 +3446,10 @@ extension FraisScolairesServices on FraisScolaires {
         ..adresse = s.adresse
         ..dateNaissance = s.dateNaissance
         ..photoBase64 = s.photoBase64
-        ..customFields = Map<String, String>.from(s.customFields);
+        ..customFields = Map<String, String>.from(s.customFields)
+        ..enfantAgent = s.enfantAgent
+        ..agentNom = s.agentNom
+        ..agentFonction = s.agentFonction;
       return;
     }
     if (empreinteBase != null && hs == empreinteBase) {
@@ -3447,6 +3458,14 @@ extension FraisScolairesServices on FraisScolaires {
     // Modifié des deux côtés (ou première synchronisation) : on garde cet
     // ordinateur et on complète seulement les champs vides.
     _syncCopierInfosEleve(l, s);
+    // ⚡ Enfant d'agent : à la première synchronisation (aucune version de
+    // référence), on reprend la marque posée sur un autre ordinateur.
+    if (empreinteBase == null && !l.enfantAgent && s.enfantAgent) {
+      l
+        ..enfantAgent = true
+        ..agentNom = s.agentNom
+        ..agentFonction = s.agentFonction;
+    }
     if (empreinteBase != null && _syncEmpreinteInfos(l) != hs) {
       dernierAvertissementsFusion.add(
           "Les informations de ${l.nom} ${l.postNom} ${l.prenom} (${l.id}) "

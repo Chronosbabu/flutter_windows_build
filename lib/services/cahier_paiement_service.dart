@@ -194,7 +194,8 @@ Future<CahierPaiementResultat> genererCahierPaiementPdf({
   try {
     final fs = fraisScolaires;
 
-    final eleves = fs.currentData.eleves.where((e) {
+    // ⚡ Enfants d'agents exclus : ils ont leur propre rapport.
+    final eleves = fs.elevesCaisse.where((e) {
       if (sectionFilter != null && e.section != sectionFilter) return false;
       if (classFilter != null && e.classe != classFilter) return false;
       return true;
