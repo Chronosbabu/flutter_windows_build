@@ -28,6 +28,9 @@ import 'receipt_layout_screen.dart';
 // ⚡ NOUVEAU — Retenues sur paiements (avant répartition par pourcentages)
 import 'retenues_screen.dart';
 import 'enfants_agents_screen.dart';
+// 📝 Examens envoyés par les enseignants (application EduPay Enseignant)
+import 'examens_screen.dart';
+import '../services/examens/examens_api.dart';
 import 'sync_protection.dart';
 // ⚡ NOUVEAU — notifications en haut à droite (toutes les pages)
 import '../services/notifications_ecole.dart';
@@ -53,6 +56,8 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
 
   // ⚡ NOUVEAU — nombre de messages de parents non lus (pastille rouge)
   int _parentUnread = 0;
+  // 📝 examens reçus des enseignants, pas encore ouverts (pastille rouge)
+  int _examensNouveaux = 0;
   bool _refreshingUnread = false;
   Timer? _unreadTimer;
 
@@ -227,7 +232,23 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
   }
 
   // ⚡ NOUVEAU — interroge le serveur pour la pastille rouge.
+  /// 📝 Nombre d'examens reçus des enseignants et pas encore ouverts.
+  Future<void> _refreshExamensNouveaux() async {
+    final code = fraisScolaires.schoolCode;
+    if (code == null || code.isEmpty) return;
+    try {
+      final liste = await ExamensApi(code).examens();
+      final n = liste.where((e) => e['statut'] == 'nouveau').length;
+      if (mounted && n != _examensNouveaux) {
+        setState(() => _examensNouveaux = n);
+      }
+    } catch (_) {
+      // hors-ligne ou serveur pas encore à jour : on garde la valeur
+    }
+  }
+
   Future<void> _refreshParentUnread() async {
+    _refreshExamensNouveaux();
     if (_refreshingUnread) return;
     final code = fraisScolaires.schoolCode;
     if (code == null || code.isEmpty) return;
@@ -728,6 +749,16 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     MessagerieScreen(fraisScolaires: fraisScolaires),
                   ),
                   badge: _parentUnread,
+                ),
+                // 📝 Examens : reçus des enseignants (impression / PDF) et
+                // gestion des comptes enseignants.
+                _buildCard(
+                  Icons.history_edu,
+                  "Examens",
+                      () => _openAndRefresh(
+                    ExamensScreen(fraisScolaires: fraisScolaires),
+                  ),
+                  badge: _examensNouveaux,
                 ),
               ],
             ),
