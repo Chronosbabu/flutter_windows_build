@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'services/device_auth.dart';
+import 'services/reparation_reglages.dart';
 
 class AppState extends ChangeNotifier {
   bool isDarkMode = false;
@@ -20,14 +21,32 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _loadPreferences() async {
-    final prefs = await SharedPreferences.getInstance();
-    isDarkMode = prefs.getBool('isDarkMode') ?? false;
-    schoolName = prefs.getString('schoolName') ?? "EduPay School RDC";
-    schoolCode = prefs.getString('schoolCode');
-    backupPassword = prefs.getString('backupPassword');
-    communicationSeulement = prefs.getBool('communicationSeulement') ?? false;
-    initialized = true;
-    notifyListeners();
+    // 🛠️ Quoi qu'il arrive, le chargement se termine : si les réglages
+    // sont illisibles, on tente une réparation puis on réessaie ; en
+    // dernier recours l'application s'ouvre sur l'écran de connexion au
+    // lieu de rester bloquée sur le rond de chargement.
+    try {
+      SharedPreferences prefs;
+      try {
+        prefs = await SharedPreferences.getInstance()
+            .timeout(const Duration(seconds: 15));
+      } catch (_) {
+        await ReparationReglages.verifier();
+        prefs = await SharedPreferences.getInstance()
+            .timeout(const Duration(seconds: 15));
+      }
+      isDarkMode = prefs.getBool('isDarkMode') ?? false;
+      schoolName = prefs.getString('schoolName') ?? "EduPay School RDC";
+      schoolCode = prefs.getString('schoolCode');
+      backupPassword = prefs.getString('backupPassword');
+      communicationSeulement =
+          prefs.getBool('communicationSeulement') ?? false;
+    } catch (e) {
+      debugPrint('Lecture des réglages impossible : $e');
+    } finally {
+      initialized = true;
+      notifyListeners();
+    }
   }
 
   Future<void> toggleTheme() async {

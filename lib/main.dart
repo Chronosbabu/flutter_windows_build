@@ -9,6 +9,7 @@ import 'services/device_auth.dart';
 import 'package:http/http.dart' as http;
 import 'screens/approbation_connexion_dialog.dart';
 import 'services/coupure_acces.dart';
+import 'services/reparation_reglages.dart';
 
 void main() {
   // 🔐 Jeton d'appareil : ajouté automatiquement à toutes les requêtes
@@ -20,6 +21,10 @@ void main() {
 
 Future<void> _demarrer() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 🛠️ Fichier des réglages abîmé (coupure de courant…) : réparé ou mis
+  // de côté AVANT toute lecture, sinon l'application restait bloquée sur
+  // le rond de chargement.
+  await ReparationReglages.verifier();
   await DeviceAuth.instance.charger();
   // ⛔ Coupure de l'accès décidée par l'administrateur EduPay : retenue
   // sur l'ordinateur, appliquée avant même le premier écran.
