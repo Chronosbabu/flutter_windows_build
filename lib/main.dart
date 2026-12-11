@@ -9,6 +9,7 @@ import 'services/device_auth.dart';
 import 'package:http/http.dart' as http;
 import 'screens/approbation_connexion_dialog.dart';
 import 'services/coupure_acces.dart';
+import 'services/annonces_ecole.dart';
 import 'services/reparation_reglages.dart';
 
 void main() {
@@ -86,8 +87,12 @@ class MyApp extends StatelessWidget {
       navigatorKey: navigateurPrincipal,
       // ⛔ GardeCoupure : si l'administrateur EduPay a coupé l'accès, seul
       // le message de coupure est visible (au-dessus de tout le reste).
-      builder: (context, child) => GardeCoupure(
-          child: CoucheNotifications(child: child ?? const SizedBox.shrink())),
+      // 📢 GardeAnnonces : une annonce de l'administrateur s'affiche
+      // par-dessus tout (même la coupure) jusqu'à « J'ai lu et compris ».
+      builder: (context, child) => GardeAnnonces(
+          child: GardeCoupure(
+              child: CoucheNotifications(
+                  child: child ?? const SizedBox.shrink()))),
     );
   }
 }
