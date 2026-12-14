@@ -3635,7 +3635,8 @@ class _PreuvesCalcul {
         final Eleve e = entry.key;
         final bool archive = entry.value;
         final double payeEleve = e.paid[mois] ?? 0.0;
-        final double requis = fs.getRequiredForMonthForEleve(e, mois);
+        // ⚡ Élève sorti : rien n'est attendu après son départ.
+        final double requis = fs.requisPourMois(e, mois);
         double justifieEleve = 0;
 
         for (final t in e.transactions) {

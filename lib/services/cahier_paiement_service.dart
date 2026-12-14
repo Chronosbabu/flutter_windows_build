@@ -88,8 +88,18 @@ pw.Widget _cellTexte(
 
 pw.Widget _cellMois(FraisScolaires fs, Eleve e, String mois) {
   const double hauteur = 21;
-  final double requis = fs.getRequiredForMonthForEleve(e, mois);
   final double paye = e.paid[mois] ?? 0.0;
+  // ⚡ Élève sorti : les mois non payés après son départ ne sont plus dus.
+  if (fs.moisApresSortie(e, mois) && paye <= 0.5) {
+    return pw.Container(
+      height: hauteur,
+      color: PdfColors.grey300,
+      alignment: pw.Alignment.center,
+      child: pw.Text('Sorti',
+          style: const pw.TextStyle(fontSize: 6, color: PdfColors.brown)),
+    );
+  }
+  final double requis = fs.requisPourMois(e, mois);
 
   // Mois gratuit (exception à 0)
   if (requis <= 0) {

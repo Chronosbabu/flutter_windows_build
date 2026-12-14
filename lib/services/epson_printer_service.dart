@@ -390,12 +390,29 @@ class EscPosPrinterService {
   // ENVOI DES OCTETS BRUTS (INCHANGÉ)
   // ---------------------------------------------------------------------------
 
+  /// Nom du travail dans la file Windows : « Recu EduPay - NOM - détail ».
+  /// Commence TOUJOURS par « Recu EduPay » (repérage par les outils de
+  /// dépannage). Permet de savoir quel reçu bloque la file.
+  static String nomDocumentRecu(String eleve, [String detail = '']) {
+    String propre(String x) => _latin(x)
+        .replaceAll(RegExp(r'[\x00-\x1f\x7f]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final e = propre(eleve);
+    final d = propre(detail);
+    var nom = 'Recu EduPay';
+    if (e.isNotEmpty) nom += ' - $e';
+    if (d.isNotEmpty) nom += ' - $d';
+    return nom.length > 120 ? nom.substring(0, 120) : nom;
+  }
+
   static Future<bool> _sendRawBytes(
-      String printerName, Uint8List data) async {
+      String printerName, Uint8List data,
+      {String nomDocument = 'Recu EduPay'}) async {
     _log('_sendRawBytes → imprimante="$printerName" '
         'taille=${data.length} octets plateforme=${Platform.operatingSystem}');
     if (Platform.isWindows) {
-      return await _sendRawBytesWindows(printerName, data);
+      return await _sendRawBytesWindows(printerName, data, nomDocument);
     }
     if (Platform.isMacOS) {
       return await _sendRawBytesMacOS(printerName, data);
@@ -406,7 +423,7 @@ class EscPosPrinterService {
   }
 
   static Future<bool> _sendRawBytesWindows(
-      String printerName, Uint8List data) async {
+      String printerName, Uint8List data, String nomDocument) async {
     final printerNamePtr = printerName.toNativeUtf16();
     final phPrinter = calloc<IntPtr>();
     Pointer<Utf16> docNamePtr = nullptr;
@@ -431,7 +448,7 @@ class EscPosPrinterService {
       final hPrinter = phPrinter.value;
       _log('OpenPrinter OK pour "$printerName" (handle=$hPrinter)');
 
-      docNamePtr = 'Recu EduPay'.toNativeUtf16();
+      docNamePtr = nomDocument.toNativeUtf16();
       dataTypePtr = 'RAW'.toNativeUtf16();
       docInfo = calloc<DOC_INFO_1>();
       docInfo.ref
@@ -1048,7 +1065,8 @@ Write-Output \$result
       bytes += _signatureBlock(generator, t);
       bytes += _footer(generator, t);
 
-      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
+      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes),
+          nomDocument: nomDocumentRecu(studentName, moisPaye));
       _log('printReceipt terminé pour "$studentName" ($studentId) — '
           'résultat=$ok');
       return ok;
@@ -1204,7 +1222,8 @@ Write-Output \$result
       bytes += _signatureBlock(generator, t);
       bytes += _footer(generator, t);
 
-      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
+      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes),
+          nomDocument: nomDocumentRecu(studentName, duplicata ? 'duplicata' : ''));
       _log('printTransactionsReceipt terminé pour "$studentName" '
           '($studentId) — résultat=$ok');
       return ok;
@@ -1408,7 +1427,8 @@ Write-Output \$result
       }
       bytes += _footer(generator, t);
 
-      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
+      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes),
+          nomDocument: nomDocumentRecu(studentName, 'historique'));
       _log('printStudentPaymentHistoryReceipt terminé pour "$studentName" '
           '($studentId) — résultat=$ok');
       return ok;
@@ -1563,7 +1583,8 @@ Write-Output \$result
       if (s.afSignature) bytes += _signatureBlock(generator, t);
       bytes += _footer(generator, t, conserver: false, merci: s.afMerci);
 
-      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
+      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes),
+          nomDocument: nomDocumentRecu(studentName, titreFrais));
       _log('printAutreFraisReceipt terminé pour "$studentName" '
           '("$titreFrais") — résultat=$ok');
       return ok;
@@ -1709,7 +1730,8 @@ Write-Output \$result
       if (s.afSignature) bytes += _signatureBlock(generator, t);
       bytes += _footer(generator, t, conserver: false, merci: s.afMerci);
 
-      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes));
+      final ok = await _sendRawBytes(printerName, Uint8List.fromList(bytes),
+          nomDocument: nomDocumentRecu(studentName, 'autres frais'));
       _log('printAutresFraisTransactionsReceipt terminé pour '
           '"$studentName" — résultat=$ok');
       return ok;

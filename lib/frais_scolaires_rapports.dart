@@ -2265,6 +2265,9 @@ extension FraisScolairesRapports on FraisScolaires {
           _pdfDetailRow("ID", eleve.id.isNotEmpty ? eleve.id : "N/A"),
           _pdfDetailRow("Promotion", eleve.classe),
           _pdfDetailRow("Section", eleve.section),
+          // ⚡ Élève sorti : mention sur son historique.
+          if (eleve.sorti)
+            _pdfDetailRow("Statut", mentionSortie(eleve)),
 
           pw.SizedBox(height: 10),
           pw.Divider(thickness: 1),
@@ -2280,7 +2283,7 @@ extension FraisScolairesRapports on FraisScolaires {
           ),
           pw.SizedBox(height: 8),
           ...months.map((mois) {
-            final requis = getRequiredForMonthForEleve(eleve, mois);
+            final requis = requisPourMois(eleve, mois);
             final paye = (eleve.paid[mois] ?? 0).toDouble();
             return _pdfMonthRow(mois, paye, requis);
           }),
@@ -2348,7 +2351,7 @@ extension FraisScolairesRapports on FraisScolaires {
     final Map<String, double> requiredByMonth = {};
     for (final mois in months) {
       paidByMonth[mois] = (eleve.paid[mois] ?? 0).toDouble();
-      requiredByMonth[mois] = getRequiredForMonthForEleve(eleve, mois);
+      requiredByMonth[mois] = requisPourMois(eleve, mois);
     }
 
     final double totalPaye = getStudentTotalPaid(eleve);
@@ -2441,7 +2444,11 @@ extension FraisScolairesRapports on FraisScolaires {
         countLabel = "ont payé ce mois-ci";
       }
     } else {
-      students = elevesCaisse;
+      // ⚡ Élève sorti : dans le rapport annuel seulement s'il avait payé
+      // quelque chose (son argent reste compté, avec la mention « Sorti »).
+      students = elevesCaisse
+          .where((e) => !e.sorti || getStudentTotalPaid(e) > 0)
+          .toList();
       title    = "RAPPORT ANNUEL";
       countLabel = "figurent dans ce rapport";
     }
@@ -2524,13 +2531,30 @@ extension FraisScolairesRapports on FraisScolaires {
       return a.prenom.toLowerCase().compareTo(b.prenom.toLowerCase());
     });
 
+    // ⚡ Élèves sortis : mention à côté du nom (et s'il avait payé ce mois).
+    final String? moisMention = reportType == "monthly"
+        ? (moisSel ?? currentSchoolMonthName)
+        : null;
+    String mentionRapport(Eleve e) {
+      if (!e.sorti) return '';
+      return moisMention != null
+          ? mentionSortiePourMois(e, moisMention)
+          : mentionSortie(e);
+    }
+    final List<Eleve> sortisDuRapport =
+        studentsTriesPourListe.where((e) => e.sorti).toList();
+    final double payeSortisDuRapport = sortisDuRapport.fold(
+        0.0, (sum, e) => sum + _montantEleve(e, periodePourMontant, moisSel));
+
     final rows = studentsTriesPourListe.map((e) {
       final montant = _montantEleve(e, periodePourMontant, moisSel);
       final retenue = _retenueRapportEleve(e, periodePourMontant, moisSel);
       final net = montant - retenue;
+      final String mention = mentionRapport(e);
       final row = [
         e.id.isNotEmpty ? e.id : "N/A",
-        "${e.nom} ${e.postNom} ${e.prenom}",
+        "${e.nom} ${e.postNom} ${e.prenom}"
+            "${mention.isEmpty ? '' : '\n[$mention]'}",
         e.section,
         e.classe,
         montant.toStringAsFixed(0),
@@ -2757,6 +2781,27 @@ extension FraisScolairesRapports on FraisScolaires {
               const pw.BoxDecoration(color: PdfColors.indigo50),
             ),
           ],
+          // ⚡ Élèves sortis présents dans ce rapport (argent payé avant le
+          // départ, toujours compté dans les totaux).
+          if (sortisDuRapport.isNotEmpty) ...[
+            pw.SizedBox(height: 10),
+            pw.Container(
+              padding: const pw.EdgeInsets.all(8),
+              decoration: pw.BoxDecoration(
+                color: PdfColors.brown50,
+                border: pw.Border.all(color: PdfColors.brown300),
+              ),
+              child: pw.Text(
+                "Élèves sortis de l'école (abandon, renvoi…) figurant dans ce "
+                    "rapport : ${sortisDuRapport.length} — ils avaient déjà "
+                    "payé ${formatMontant(payeSortisDuRapport)} FC, compté(s) "
+                    "dans les totaux. Les mois qu'ils n'avaient pas payés "
+                    "après leur départ ne sont plus comptés (ni effectif, ni "
+                    "montant attendu).",
+                style: const pw.TextStyle(fontSize: 9.5),
+              ),
+            ),
+          ],
           if (reportType == "annual") ...[
             pw.SizedBox(height: 26),
             pw.Text("RÉCAPITULATIF MENSUEL",
@@ -2854,7 +2899,9 @@ extension FraisScolairesRapports on FraisScolaires {
     final rows = <List<String>>[];
     for (int i = 0; i < students.length; i++) {
       final e = students[i];
-      rows.add(['${i + 1}', e.nom, e.postNom, e.prenom, e.classe]);
+      // ⚡ Élève sorti : il reste dans la liste, avec la mention.
+      rows.add(['${i + 1}', e.nom, e.postNom,
+        e.sorti ? '${e.prenom}\n[${mentionSortie(e)}]' : e.prenom, e.classe]);
     }
 
     final columnWidths = _buildColumnWidths([0.5, 1.6, 1.6, 1.6, 1.5]);
@@ -2958,6 +3005,8 @@ extension FraisScolairesRapports on FraisScolaires {
     // Colonne « Remarque » seulement si un élève listé est en exception :
     // sinon le PDF reste exactement comme avant.
     String remarque(Eleve e) {
+      // ⚡ Élève sorti : mention (et s'il avait déjà payé ce mois).
+      if (e.sorti) return mentionSortiePourMois(e, mois);
       switch (typeExceptionPourMois(e, mois)) {
         case TypeExceptionMois.exonere:
           return 'Exonéré (0 FC)';
@@ -2995,7 +3044,7 @@ extension FraisScolairesRapports on FraisScolaires {
       final montantPaye    =
       _versMontantRapportEleve(e, e.paid[mois] ?? 0.0);
       final montantRequis  = _versMontantRapportEleve(
-          e, getRequiredForMonthForEleve(e, mois));
+          e, requisPourMois(e, mois));
       rows.add([
         '${i + 1}',
         e.nom,

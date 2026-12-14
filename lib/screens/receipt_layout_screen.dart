@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../frais_scolaires.dart';
 import '../services/epson_printer_service.dart';
 import '../services/receipt_layout_settings.dart';
+import 'depannage_impression_screen.dart';
 import 'dart:typed_data';
 
 // ============================================================================
@@ -673,6 +674,27 @@ class _ReceiptLayoutScreenState extends State<ReceiptLayoutScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          Card(
+            elevation: 3,
+            color: Colors.orange.shade50,
+            child: ListTile(
+              leading: const Icon(Icons.build_circle,
+                  color: Colors.deepOrange, size: 34),
+              title: const Text('Dépannage de l\'impression',
+                  style: TextStyle(fontWeight: FontWeight.bold)),
+              subtitle: const Text('Les reçus ne sortent plus ? Voir la cause, '
+                  'les reçus bloqués, et relancer les impressions.'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => DepannageImpressionScreen(
+                      fraisScolaires: widget.fraisScolaires),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           _section('1. Format du reçu', Icons.receipt_long, [
             _choixFormat(
               kReceiptPresetLarge,

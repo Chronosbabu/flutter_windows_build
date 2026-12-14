@@ -561,7 +561,7 @@ class _SchoolHomeScreenState extends State<SchoolHomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Élèves : ${fraisScolaires.currentData.eleves.length}',
+                      'Élèves : ${fraisScolaires.currentData.eleves.where((e) => !e.sorti).length}',
                     ),
                     if (!comm)
                       Text(

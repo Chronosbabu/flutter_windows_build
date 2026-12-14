@@ -999,7 +999,8 @@ class _ListeOrdreScreenState extends State<ListeOrdreScreen> {
         subtitle: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text("${e.section} - ${e.classe}"),
+            Text("${e.section} - ${e.classe}"
+                "${e.sorti ? "\n🚪 ${fs.mentionSortie(e)}" : ""}"),
             const SizedBox(height: 4),
             Wrap(
               spacing: 4,
@@ -1042,7 +1043,7 @@ class _ListeOrdreScreenState extends State<ListeOrdreScreen> {
     // affiché soit bien celui de CET élève (montant
     // personnalisé si exception, sinon montant normal
     // de sa section/classe).
-    final requis = fs.getRequiredForMonthForEleve(e, mois);
+    final requis = fs.requisPourMois(e, mois); // ⚡ élève sorti compris
 
     return Card(
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -1070,7 +1071,8 @@ class _ListeOrdreScreenState extends State<ListeOrdreScreen> {
             if (_badgeException(e) != null) _badgeException(e)!,
           ],
         ),
-        subtitle: Text("${e.section} - ${e.classe}"),
+        subtitle: Text("${e.section} - ${e.classe}"
+            "${e.sorti ? "\n🚪 ${fs.mentionSortiePourMois(e, mois)}" : ""}"),
         trailing: Text(
           "${paye.toStringAsFixed(0)} / ${requis.toStringAsFixed(0)} FC",
           style: TextStyle(

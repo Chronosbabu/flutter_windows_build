@@ -237,6 +237,7 @@ extension FraisScolairesServices on FraisScolaires {
     final Map<String, int> studentsBySection = {};
     final Map<String, int> studentsByClass = {};
     for (final e in currentData.eleves) {
+      if (e.sorti) continue; // ⚡ élève sorti : plus dans l'effectif actuel
       studentsBySection[e.section] = (studentsBySection[e.section] ?? 0) + 1;
       final key = "${e.section} - ${e.classe}";
       studentsByClass[key] = (studentsByClass[key] ?? 0) + 1;
@@ -358,7 +359,7 @@ extension FraisScolairesServices on FraisScolaires {
 
       'autresFraisParType': autresFraisParType,
 
-      'totalStudents': currentData.eleves.length,
+      'totalStudents': currentData.eleves.where((e) => !e.sorti).length,
       'studentsBySection': studentsBySection,
       'studentsByClass': studentsByClass,
       'totalAmountGlobal': totalPrincipalYear + totalAutresFraisYear,
@@ -870,9 +871,10 @@ extension FraisScolairesServices on FraisScolaires {
         (p['prenom'] ?? '').toString(),
       );
       if (eleve != null) {
-        handlePayment(
+        // ⚡ Élève sorti : handlePayment refuse, il n'est pas compté.
+        final nouvelles = handlePayment(
             eleve, p['mois'].toString(), (p['amount'] as num).toDouble());
-        count++;
+        if (nouvelles.isNotEmpty) count++;
       }
     }
     localPendingPayments.removeWhere((p) => ids.contains(p['id']));
@@ -3073,6 +3075,11 @@ extension FraisScolairesServices on FraisScolaires {
           e.agentNom.trim().isNotEmpty ||
           e.agentFonction.trim().isNotEmpty)
         ['agent', e.enfantAgent, e.agentNom, e.agentFonction],
+      // ⚡ Élève sorti : ajouté SEULEMENT s'il est sorti (empreinte des
+      // autres élèves inchangée).
+      if (e.sorti)
+        ['sorti', e.sortieMotif, e.sortieDernierMois, e.sortieDate,
+          e.sortieRemarque],
     ]));
   }
 
@@ -3537,7 +3544,12 @@ extension FraisScolairesServices on FraisScolaires {
         ..customFields = Map<String, String>.from(s.customFields)
         ..enfantAgent = s.enfantAgent
         ..agentNom = s.agentNom
-        ..agentFonction = s.agentFonction;
+        ..agentFonction = s.agentFonction
+        ..sorti = s.sorti
+        ..sortieMotif = s.sortieMotif
+        ..sortieDernierMois = s.sortieDernierMois
+        ..sortieDate = s.sortieDate
+        ..sortieRemarque = s.sortieRemarque;
       return;
     }
     if (empreinteBase != null && hs == empreinteBase) {
@@ -3553,6 +3565,16 @@ extension FraisScolairesServices on FraisScolaires {
         ..enfantAgent = true
         ..agentNom = s.agentNom
         ..agentFonction = s.agentFonction;
+    }
+    // ⚡ Élève sorti : à la première synchronisation, on reprend la sortie
+    // enregistrée sur un autre ordinateur.
+    if (empreinteBase == null && !l.sorti && s.sorti) {
+      l
+        ..sorti = true
+        ..sortieMotif = s.sortieMotif
+        ..sortieDernierMois = s.sortieDernierMois
+        ..sortieDate = s.sortieDate
+        ..sortieRemarque = s.sortieRemarque;
     }
     if (empreinteBase != null && _syncEmpreinteInfos(l) != hs) {
       dernierAvertissementsFusion.add(

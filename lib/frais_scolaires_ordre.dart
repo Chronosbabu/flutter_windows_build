@@ -115,17 +115,21 @@ extension FraisScolairesOrdreMulti on FraisScolaires {
 
     final result = <OrdreEleveMulti>[];
     for (final e in students) {
-      if (!eleveRetenuSelonExceptions(e, moisTries,
+      // ⚡ Élève sorti : seulement les mois où il compte encore (jusqu'à son
+      // départ, puis les mois qu'il avait déjà payés).
+      final List<String> moisEleve = moisComptesPour(e, moisTries);
+      if (moisEleve.isEmpty) continue;
+      if (!eleveRetenuSelonExceptions(e, moisEleve,
           inclureExoneres: inclureExoneres,
           inclureMontantDifferent: inclureMontantDifferent)) {
         continue;
       }
       final details = <OrdreMoisDetail>[
-        for (final m in moisTries)
+        for (final m in moisEleve)
           OrdreMoisDetail(
             mois: m,
             paye: e.paid[m] ?? 0.0,
-            requis: getRequiredForMonthForEleve(e, m),
+            requis: requisPourMois(e, m),
             enOrdre: isStudentEnOrdrePourMois(e, m),
             exception: typeExceptionPourMois(e, m),
           ),
@@ -572,6 +576,8 @@ extension FraisScolairesExceptions on FraisScolaires {
           e.montantMensuelPersonnalise != null;
 
   TypeExceptionMois typeExceptionPourMois(Eleve e, String mois) {
+    // ⚡ Après la sortie d'un élève, ce n'est pas une exception de tarif.
+    if (moisApresSortie(e, mois)) return TypeExceptionMois.aucune;
     if (!eleveAMontantPersonnelPourMois(e, mois)) {
       return TypeExceptionMois.aucune;
     }
@@ -591,7 +597,7 @@ extension FraisScolairesExceptions on FraisScolaires {
         for (final m in mois)
           ExceptionMoisDetail(
             mois: m,
-            requisEleve: getRequiredForMonthForEleve(e, m),
+            requisEleve: requisPourMois(e, m),
             requisNormal: getRequiredForMonth(m, e.section, e.classe),
             paye: e.paid[m] ?? 0.0,
             type: typeExceptionPourMois(e, m),
@@ -620,6 +626,8 @@ extension FraisScolairesExceptions on FraisScolaires {
 
   /// Repère ajouté après le nom dans les listes : « (EXO) », « * » ou rien.
   String repereExceptionEleve(Eleve e, List<String> mois) {
+    // ⚡ Élève sorti : mention à la place du repère d'exception.
+    if (e.sorti) return ' [${mentionSortie(e)}]';
     final a = analyserExceptionsEleve(e, mois);
     if (a.totalementExonere) return ' (EXO)';
     if (a.aMontantDifferent) return ' *';
@@ -679,7 +687,10 @@ extension FraisScolairesExceptions on FraisScolaires {
     }
 
     for (final e in _elevesSelonFiltresExceptions(sectionFilter, classFilter)) {
-      final a = analyserExceptionsEleve(e, moisTries);
+      // ⚡ Élève sorti : absent de l'effectif des mois où il ne compte plus.
+      final List<String> moisEleve = moisComptesPour(e, moisTries);
+      if (moisEleve.isEmpty) continue;
+      final a = analyserExceptionsEleve(e, moisEleve);
       final r =
       parSection.putIfAbsent(e.section, () => ResumeSectionOrdre(e.section));
       for (final x in [r, total]) {
@@ -714,7 +725,9 @@ extension FraisScolairesExceptions on FraisScolaires {
     if (moisTries.isEmpty) return [];
     final result = <ExceptionEleve>[];
     for (final e in _elevesSelonFiltresExceptions(sectionFilter, classFilter)) {
-      final a = analyserExceptionsEleve(e, moisTries);
+      final List<String> moisEleve = moisComptesPour(e, moisTries);
+      if (moisEleve.isEmpty) continue; // ⚡ élève sorti
+      final a = analyserExceptionsEleve(e, moisEleve);
       if (a.correspond(filtre)) result.add(a);
     }
     result.sort((x, y) {
@@ -1202,6 +1215,10 @@ extension FraisScolairesSyntheseRapport on FraisScolaires {
         (classFilter == null || e.classe == classFilter));
 
     for (final e in eleves) {
+      // ⚡ Élève sorti : compté seulement les mois où il compte encore
+      // (jusqu'à son départ, puis les mois déjà payés, sans rien devoir).
+      final List<String> moisEleve = moisComptesPour(e, moisTries);
+      if (moisEleve.isEmpty) continue;
       final String cle = parClasse ? e.classe : e.section;
       final g = groupes.putIfAbsent(cle, () => LigneSynthese(cle));
       final LigneSynthese l = LigneSynthese(cle)..eleves = 1;
@@ -1209,9 +1226,11 @@ extension FraisScolairesSyntheseRapport on FraisScolaires {
       double requisTotal = 0;
       double payeTotal = 0;
       bool toutRegle = true;
-      for (final m in moisTries) {
-        final double req = getRequiredForMonthForEleve(e, m);
-        final double normal = getRequiredForMonth(m, e.section, e.classe);
+      for (final m in moisEleve) {
+        final double req = requisPourMois(e, m);
+        final double normal = moisApresSortie(e, m)
+            ? req
+            : getRequiredForMonth(m, e.section, e.classe);
         final double p = e.paid[m] ?? 0.0;
         requisTotal += req;
         payeTotal += p;
@@ -1244,7 +1263,7 @@ extension FraisScolairesSyntheseRapport on FraisScolaires {
         l.rienPaye = 1;
       }
 
-      final a = analyserExceptionsEleve(e, moisTries);
+      final a = analyserExceptionsEleve(e, moisEleve);
       if (a.aMoisExonere) l.exoneres = 1;
       if (a.aMontantDifferent) l.montantDifferent = 1;
       if (a.estException) exceptions.add(a);

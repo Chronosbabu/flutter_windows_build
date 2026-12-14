@@ -1823,7 +1823,11 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
                           '${eleve.montantMensuelPersonnalise != null ? '\n⭐ Montant personnalisé : ${eleve.montantMensuelPersonnalise!.toStringAsFixed(0)} FC/mois' : ''}'
                           '${eleve.exceptionsMoisPersonnalisees.isNotEmpty ? '\n⭐ ${eleve.exceptionsMoisPersonnalisees.length} mois en exception' : ''}'
                           '${moisDebloqueActif != null ? '\n🔓 Mois déverrouillé : $moisDebloqueActif' : ''}'
-                          '${eleve.enfantAgent ? '\n👔 Enfant d\'agent${eleve.agentNom.trim().isNotEmpty ? ' (${eleve.agentNom.trim()})' : ''} — argent déposé à l\'administration, hors caisse' : ''}',
+                          '${eleve.enfantAgent ? '\n👔 Enfant d\'agent${eleve.agentNom.trim().isNotEmpty ? ' (${eleve.agentNom.trim()})' : ''} — argent déposé à l\'administration, hors caisse' : ''}'
+                          '${eleve.sorti ? '\n🚪 ${widget.fraisScolaires.mentionSortie(eleve)} — plus aucun paiement' : ''}',
+                      style: eleve.sorti
+                          ? const TextStyle(color: Colors.brown)
+                          : null,
                     ),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1852,7 +1856,8 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setStateDialog) => AlertDialog(
           title:
-          Text('${eleve.nom} ${eleve.prenom} - ${eleve.classe} (${eleve.section})'),
+          Text('${eleve.nom} ${eleve.prenom} - ${eleve.classe} (${eleve.section})'
+              '${eleve.sorti ? '\n🚪 ${widget.fraisScolaires.mentionSortie(eleve)} — plus aucun paiement' : ''}'),
           content: SizedBox(
             width: double.maxFinite,
             height: 420,
@@ -2174,6 +2179,15 @@ class _PaiementEleveScreenState extends State<PaiementEleveScreen> {
   }
 
   void _showPaymentDialog(BuildContext context, Eleve eleve, String mois) {
+    // ⚡ Élève sorti : aucun nouveau paiement.
+    if (eleve.sorti) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+            widget.fraisScolaires.messagePaiementRefuseSorti(eleve)),
+        backgroundColor: Colors.red,
+      ));
+      return;
+    }
     if (!_peutPayerCeMois(eleve, mois)) {
       final premierNonPaye = _premierMoisNonPaye(eleve);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -2870,7 +2884,10 @@ class _SaisieGroupeeScreenState extends State<SaisieGroupeeScreen> {
       final double dejaPaye = paidSim[m] ?? 0.0;
 
       if (_moisCoches.contains(m)) {
-        if (requis <= 0) {
+        if (e.sorti) {
+          // ⚡ Élève sorti : aucun nouveau paiement.
+          lignes.add(_LigneLot(mois: m, montant: 0, statut: 'sorti'));
+        } else if (requis <= 0) {
           lignes.add(_LigneLot(mois: m, montant: 0, statut: 'gratuit'));
         } else if (dejaPaye >= requis) {
           lignes.add(_LigneLot(mois: m, montant: 0, statut: 'solde'));
@@ -2977,6 +2994,9 @@ class _SaisieGroupeeScreenState extends State<SaisieGroupeeScreen> {
           break;
         case 'bloque':
           parts.add('⚠ ${l.mois} : bloqué (mois précédent non soldé)');
+          break;
+        case 'sorti':
+          parts.add('🚪 ${l.mois} : refusé (élève sorti de l\'école)');
           break;
         case 'sans_montant':
           parts.add('${l.mois} : entrez le montant');
@@ -3887,7 +3907,10 @@ class _GrilleCahierScreenState extends State<GrilleCahierScreen> {
       final double dejaPaye = paidSim[m] ?? 0.0;
 
       if (set.contains(m)) {
-        if (requis <= 0) {
+        if (e.sorti) {
+          // ⚡ Élève sorti : aucun nouveau paiement.
+          lignes.add(_LigneLot(mois: m, montant: 0, statut: 'sorti'));
+        } else if (requis <= 0) {
           lignes.add(_LigneLot(mois: m, montant: 0, statut: 'gratuit'));
         } else if (dejaPaye >= requis) {
           lignes.add(_LigneLot(mois: m, montant: 0, statut: 'solde'));

@@ -16,6 +16,7 @@ import 'package:open_file/open_file.dart';
 import '../utils/age_utils.dart';
 import 'import_eleves_json.dart';
 import 'doublons_eleves_screen.dart';
+import 'eleves_sortis_screen.dart';
 
 class StudentListScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
@@ -78,6 +79,9 @@ class _StudentListScreenState extends State<StudentListScreen> {
         e.customFields.values.any((v) => v.trim().isNotEmpty);
   }
 
+  // ⚡ Élèves sortis : 'tous', 'presents' ou 'sortis'.
+  String filtreStatutSortie = 'tous';
+
   List<Eleve> _baseEleves() {
     final allEleves = widget.fraisScolaires.currentData.eleves;
     final q = searchQuery.toLowerCase();
@@ -93,7 +97,10 @@ class _StudentListScreenState extends State<StudentListScreen> {
       final matchesInfo = !onlyWithoutInfo || !_hasExtraInfo(eleve);
       final matchesVerif =
           !promotionMode || !seulementAVerifier || _aDecider(eleve);
+      final matchesSortie = filtreStatutSortie == 'tous' ||
+          (filtreStatutSortie == 'sortis' ? eleve.sorti : !eleve.sorti);
       return matchesSearch &&
+          matchesSortie &&
           matchesSection &&
           matchesClass &&
           matchesInfo &&
@@ -550,6 +557,47 @@ class _StudentListScreenState extends State<StudentListScreen> {
         icon: const Icon(Icons.history),
         tooltip: "Élèves Supprimés",
         onPressed: _openElevesSupprimesScreen,
+      ),
+      // ⚡ Élèves sortis (abandon, renvoi…) : filtre + écran dédié.
+      PopupMenuButton<String>(
+        icon: Icon(Icons.logout,
+            color: filtreStatutSortie == 'tous'
+                ? null
+                : Colors.orangeAccent),
+        tooltip: "Élèves sortis (abandon, renvoi…)",
+        onSelected: (v) {
+          if (v == 'ecran') {
+            Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => ElevesSortisScreen(
+                    fraisScolaires: widget.fraisScolaires),
+              ),
+            ).then((_) {
+              if (mounted) setState(() {});
+            });
+            return;
+          }
+          setState(() => filtreStatutSortie = v);
+        },
+        itemBuilder: (_) => [
+          CheckedPopupMenuItem(
+              value: 'tous',
+              checked: filtreStatutSortie == 'tous',
+              child: const Text('Afficher tous les élèves')),
+          CheckedPopupMenuItem(
+              value: 'presents',
+              checked: filtreStatutSortie == 'presents',
+              child: const Text('Seulement les élèves présents')),
+          CheckedPopupMenuItem(
+              value: 'sortis',
+              checked: filtreStatutSortie == 'sortis',
+              child: const Text('Seulement les élèves sortis')),
+          const PopupMenuDivider(),
+          const PopupMenuItem(
+              value: 'ecran',
+              child: Text('Ouvrir la page « Élèves sortis »')),
+        ],
       ),
       IconButton(
         icon: const Icon(Icons.picture_as_pdf),
@@ -1108,12 +1156,14 @@ class _StudentListScreenState extends State<StudentListScreen> {
           )
               : null,
         ),
-        title: Text("${e.nom} ${e.postNom} ${e.prenom}"),
+        title: Text("${e.nom} ${e.postNom} ${e.prenom}",
+            style: e.sorti ? const TextStyle(color: Colors.brown) : null),
         subtitle: Text(
             "${e.section} - ${e.classe}"
                 "${age.isNotEmpty ? "  |  Âge : $age" : ""}"
                 "${anniversaireProche.isNotEmpty ? "  |  $anniversaireProche" : ""}"
-                "${e.enfantAgent ? "\n👔 Enfant d'agent${e.agentNom.trim().isNotEmpty ? " (${e.agentNom.trim()})" : ""}" : ""}"),
+                "${e.enfantAgent ? "\n👔 Enfant d'agent${e.agentNom.trim().isNotEmpty ? " (${e.agentNom.trim()})" : ""}" : ""}"
+                "${e.sorti ? "\n🚪 ${widget.fraisScolaires.mentionSortie(e)}" : ""}"),
         trailing: Text(
           e.id,
           style: const TextStyle(
@@ -1773,7 +1823,8 @@ class _StudentListScreenState extends State<StudentListScreen> {
       classeChoisie.clear();
       seulementAVerifier = false;
       for (var e in widget.fraisScolaires.currentData.eleves) {
-        passToNextYear[e.id] = true;
+        // ⚡ Élève sorti : décoché par défaut (il ne passe pas).
+        passToNextYear[e.id] = !e.sorti;
         monterClasse[e.id] = true;
       }
     });
@@ -1996,6 +2047,62 @@ class _StudentCardDialogState extends State<_StudentCardDialog> {
   Timer? _anniversaireTimer;
 
   Eleve get eleve => widget.eleves[index];
+
+  Widget _blocSortie(Eleve e) {
+    final fs = widget.fraisScolaires;
+    if (!e.sorti) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: TextButton.icon(
+            icon: const Icon(Icons.logout, color: Colors.brown),
+            label: const Text("Marquer comme sorti (abandon, renvoi…)",
+                style: TextStyle(color: Colors.brown)),
+            onPressed: () async {
+              if (await demanderSortieEleve(context, fs, e)) {
+                widget.onSaved();
+                if (mounted) setState(() {});
+              }
+            },
+          ),
+        ),
+      );
+    }
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.brown.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.brown.shade200),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              "🚪 ${fs.mentionSortie(e)}"
+              "${e.sortieDate.isNotEmpty ? " — noté le ${e.sortieDate}" : ""}"
+              "${e.sortieRemarque.isNotEmpty ? "\n${e.sortieRemarque}" : ""}"
+              "\nPlus aucun paiement ne peut être enregistré.",
+              style: const TextStyle(fontSize: 12.5),
+            ),
+          ),
+          TextButton.icon(
+            icon: const Icon(Icons.undo),
+            label: const Text("Réintégrer"),
+            onPressed: () async {
+              if (await demanderReintegration(context, fs, e)) {
+                widget.onSaved();
+                if (mounted) setState(() {});
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -2740,6 +2847,9 @@ class _StudentCardDialogState extends State<_StudentCardDialog> {
                       const SizedBox(height: 6),
 
                       if (!editing) ...[
+                        // ⚡ Élève sorti : statut + Réintégrer, sinon
+                        // bouton « Marquer comme sorti ».
+                        _blocSortie(e),
                         ..._questions.map((q) {
                           String v = '';
                           e.customFields.forEach((k, val) {

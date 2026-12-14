@@ -228,6 +228,98 @@ class FraisScolaires {
     return paiements.where((p) => !ids.contains(p.eleveId)).toList();
   }
 
+  // ==========================================================================
+  // ⚡ ÉLÈVES SORTIS (abandon, renvoi, déménagement…)
+  // --------------------------------------------------------------------------
+  // L'élève reste dans la liste de sa classe, avec la mention « Sorti ».
+  //   • Jusqu'à son dernier mois fréquenté : compté normalement (effectif,
+  //     montant attendu, dette, listes d'ordre).
+  //   • Après ce mois : compté SEULEMENT pour les mois qu'il avait déjà payés
+  //     (son argent reste dans les rapports avec la mention « Sorti »). Pour
+  //     ces mois, le montant attendu est ce qu'il a payé : il ne doit rien.
+  //     Les mois qu'il n'avait pas payés, il n'apparaît plus nulle part.
+  //   • Aucun nouveau paiement ne peut être enregistré pour lui (minerval et
+  //     autres frais) tant qu'il n'est pas réintégré.
+  // ==========================================================================
+
+  /// Vrai si [mois] vient APRÈS le dernier mois fréquenté d'un élève sorti.
+  bool moisApresSortie(Eleve e, String mois) {
+    if (!e.sorti) return false;
+    final int i = months.indexOf(mois);
+    if (i < 0) return false;
+    final int dernier = months.indexOf(e.sortieDernierMois);
+    return i > dernier; // dernier mois inconnu (-1) : tous les mois
+  }
+
+  /// L'élève compte-t-il dans ce mois (effectif, attendu, listes) ?
+  bool eleveCompteDansMois(Eleve e, String mois) =>
+      !moisApresSortie(e, mois) || (e.paid[mois] ?? 0) > 0;
+
+  /// Les mois de [mois] où l'élève compte (tous, s'il n'est pas sorti).
+  List<String> moisComptesPour(Eleve e, List<String> mois) =>
+      e.sorti ? mois.where((m) => eleveCompteDansMois(e, m)).toList() : mois;
+
+  /// Montant attendu de l'élève pour ce mois dans les rapports et les
+  /// listes : après sa sortie, ce qu'il avait déjà payé (il ne doit rien).
+  double requisPourMois(Eleve e, String mois) => moisApresSortie(e, mois)
+      ? (e.paid[mois] ?? 0.0)
+      : getRequiredForMonthForEleve(e, mois);
+
+  /// Élèves sortis de l'année en cours (enfants d'agents compris).
+  List<Eleve> get elevesSortis =>
+      currentData.eleves.where((e) => e.sorti).toList();
+
+  /// Mention courte pour les listes : « Sorti (abandon) après Novembre ».
+  String mentionSortie(Eleve e) {
+    if (!e.sorti) return '';
+    final String apres = e.sortieDernierMois.trim().isEmpty
+        ? ''
+        : ' après ${e.sortieDernierMois}';
+    return 'Sorti (${e.libelleSortie})$apres';
+  }
+
+  /// Mention pour un rapport d'UN mois : précise s'il avait payé ce mois.
+  String mentionSortiePourMois(Eleve e, String mois) {
+    if (!e.sorti) return '';
+    if (moisApresSortie(e, mois) && (e.paid[mois] ?? 0) > 0) {
+      return '${mentionSortie(e)} – avait déjà payé ce mois';
+    }
+    return mentionSortie(e);
+  }
+
+  /// Message d'erreur si on essaie d'enregistrer un paiement pour lui.
+  String messagePaiementRefuseSorti(Eleve e) =>
+      '${e.nom} ${e.postNom} ${e.prenom} est sorti de l\'école '
+      '(${e.libelleSortie}). Aucun paiement ne peut être enregistré pour '
+      'lui. Réintégrez-le d\'abord depuis sa fiche s\'il revient.';
+
+  /// Marque l'élève comme sorti. [dernierMois] = dernier mois fréquenté.
+  Future<void> marquerEleveSorti(
+    Eleve e, {
+    required String motif,
+    required String dernierMois,
+    String remarque = '',
+  }) async {
+    e
+      ..sorti = true
+      ..sortieMotif = motif.trim()
+      ..sortieDernierMois = dernierMois
+      ..sortieDate = DateTime.now().toString().split(' ')[0]
+      ..sortieRemarque = remarque.trim();
+    await saveData();
+  }
+
+  /// Réintègre un élève sorti : il redevient un élève normal.
+  Future<void> reintegrerEleve(Eleve e) async {
+    e
+      ..sorti = false
+      ..sortieMotif = ''
+      ..sortieDernierMois = ''
+      ..sortieDate = ''
+      ..sortieRemarque = '';
+    await saveData();
+  }
+
   final List<String> months = [
     'Septembre', 'Octobre', 'Novembre', 'Decembre',
     'Janvier', 'Fevrier', 'Mars', 'Avril', 'Mai', 'Juin'
@@ -1011,7 +1103,8 @@ class FraisScolaires {
     final existingIds = targetData.eleves.map((e) => e.id).toSet();
 
     for (var eleve in studentsToProcess) {
-      final shouldPass = passToNextYear[eleve.id] ?? true;
+      // ⚡ Élève sorti : ne passe pas, sauf si l'école l'a coché à la main.
+      final shouldPass = passToNextYear[eleve.id] ?? !eleve.sorti;
       if (!shouldPass) {
         abandoned++;
         continue;
@@ -3205,6 +3298,8 @@ class FraisScolaires {
     // la tranche entière (ou le reste du frais s'il n'a pas de tranches).
     double? montantSaisi,
   }) async {
+    // ⚡ Élève sorti : aucun nouveau paiement.
+    if (eleve.sorti) throw Exception(messagePaiementRefuseSorti(eleve));
     final statut = getStatutAutreFrais(frais, eleve);
     final tranches = statut.tranches;
 
@@ -3937,7 +4032,8 @@ class FraisScolaires {
   }
 
   bool isStudentEnOrdrePourMois(Eleve eleve, String mois) {
-    final required     = getRequiredForMonthForEleve(eleve, mois);
+    // ⚡ Élève sorti : après sa sortie, attendu = ce qu'il a payé.
+    final required     = requisPourMois(eleve, mois);
     final paidForMonth = eleve.paid[mois] ?? 0;
     return paidForMonth >= required;
   }
@@ -3956,6 +4052,7 @@ class FraisScolaires {
       students = students.where((e) => e.classe == classFilter).toList();
     }
     students = students
+        .where((e) => eleveCompteDansMois(e, mois)) // ⚡ élèves sortis
         .where((e) => isStudentEnOrdrePourMois(e, mois) == enOrdre)
         .toList();
 
@@ -4151,6 +4248,8 @@ class FraisScolaires {
 
   List<Map<String, dynamic>> handlePayment(
       Eleve eleve, String mois, double payment) {
+    // ⚡ Élève sorti : aucun nouveau paiement.
+    if (eleve.sorti) return [];
     int    index     = months.indexOf(mois);
     if (index == -1) return [];
 
@@ -4261,6 +4360,7 @@ class FraisScolaires {
 
   List<Map<String, dynamic>> handlePaymentMoisDebloque(
       Eleve eleve, String moisDebloque, double montant) {
+    if (eleve.sorti) return []; // ⚡ élève sorti : aucun nouveau paiement
     final String today = DateTime.now().toString().split(' ')[0];
     final List<Map<String, dynamic>> nouvellesTransactions = [];
 
@@ -4304,7 +4404,8 @@ class FraisScolaires {
         0.0,
             (sum, m) =>
         sum +
-            (getRequiredForMonthForEleve(eleve, m) -
+            // ⚡ Élève sorti : rien n'est dû après son départ.
+            (requisPourMois(eleve, m) -
                 (eleve.paid[m] ?? 0)));
   }
 

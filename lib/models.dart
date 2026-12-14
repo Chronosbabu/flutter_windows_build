@@ -32,6 +32,21 @@ class Eleve {
   String agentNom;
   String agentFonction;
 
+  // ⚡ ÉLÈVE SORTI — abandon, renvoi, déménagement… L'élève reste dans la
+  // liste de sa classe avec la mention « Sorti ». Jusqu'à son dernier mois
+  // fréquenté ([sortieDernierMois], nom du mois scolaire) il est compté
+  // normalement (effectif, attendu, dette). Après ce mois, il n'est compté
+  // QUE pour les mois qu'il avait déjà payés (l'argent reste dans les
+  // rapports, avec la mention « Sorti ») ; les autres mois il n'apparaît
+  // plus nulle part. Aucun nouveau paiement ne peut être enregistré pour
+  // lui tant qu'il n'est pas réintégré. Écrit dans le JSON seulement s'il
+  // est sorti (anciennes sauvegardes inchangées).
+  bool sorti;
+  String sortieMotif;
+  String sortieDernierMois;
+  String sortieDate;
+  String sortieRemarque;
+
   Eleve({
     required this.id,
     required this.nom,
@@ -51,6 +66,11 @@ class Eleve {
     this.enfantAgent = false,
     this.agentNom = '',
     this.agentFonction = '',
+    this.sorti = false,
+    this.sortieMotif = '',
+    this.sortieDernierMois = '',
+    this.sortieDate = '',
+    this.sortieRemarque = '',
   })  : customFields = customFields ?? {},
         exceptionsMoisPersonnalisees = exceptionsMoisPersonnalisees ?? {};
 
@@ -83,7 +103,20 @@ class Eleve {
     if (enfantAgent) 'enfantAgent': true,
     if (agentNom.trim().isNotEmpty) 'agentNom': agentNom,
     if (agentFonction.trim().isNotEmpty) 'agentFonction': agentFonction,
+    if (sorti) 'sorti': true,
+    if (sorti && sortieMotif.trim().isNotEmpty) 'sortieMotif': sortieMotif,
+    if (sorti && sortieDernierMois.trim().isNotEmpty)
+      'sortieDernierMois': sortieDernierMois,
+    if (sorti && sortieDate.trim().isNotEmpty) 'sortieDate': sortieDate,
+    if (sorti && sortieRemarque.trim().isNotEmpty)
+      'sortieRemarque': sortieRemarque,
   };
+
+  /// Texte court du motif de sortie (« abandon », « renvoi »…).
+  String get libelleSortie {
+    final m = sortieMotif.trim();
+    return m.isEmpty ? 'sorti' : m.toLowerCase();
+  }
 
   factory Eleve.fromJson(Map<String, dynamic> json) {
     return Eleve(
@@ -112,6 +145,11 @@ class Eleve {
       enfantAgent: json['enfantAgent'] == true,
       agentNom: json['agentNom']?.toString() ?? '',
       agentFonction: json['agentFonction']?.toString() ?? '',
+      sorti: json['sorti'] == true,
+      sortieMotif: json['sortieMotif']?.toString() ?? '',
+      sortieDernierMois: json['sortieDernierMois']?.toString() ?? '',
+      sortieDate: json['sortieDate']?.toString() ?? '',
+      sortieRemarque: json['sortieRemarque']?.toString() ?? '',
     )
       ..paid = Map<String, double>.from(json['paid'] ?? {})
       ..transactions = (json['transactions'] as List? ?? [])
