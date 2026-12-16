@@ -252,6 +252,10 @@ extension FraisScolairesRapports on FraisScolaires {
     String? sectionFilter,
     Map<String, double> retenuesParSection = const {},
     List<Entree> entrees = const [],
+    // ⚡ NOUVEAU — rubriques déjà calculées (caisses « Autres frais » et
+    // « Argent retenu ») ; null = administrations des paramètres (caisse
+    // principale, comportement d'origine).
+    Map<String, RubriqueStat>? rubriquesInitiales,
   }) {
     final collecteBySection = <String, double>{};
     collecteAll.forEach((s, v) {
@@ -269,14 +273,18 @@ extension FraisScolairesRapports on FraisScolaires {
     final double baseRepartition = totalCollecte - totalRetenues;
 
     final Map<String, RubriqueStat> rub = {};
-    for (final admin in config.administrations) {
-      final nom = admin.nom.trim();
-      if (nom.isEmpty) continue;
-      rub[nom] = RubriqueStat(
-        rubrique: nom,
-        pourcentage: admin.pourcentage,
-        collecte: baseRepartition * (admin.pourcentage / 100),
-      );
+    if (rubriquesInitiales != null) {
+      rub.addAll(rubriquesInitiales);
+    } else {
+      for (final admin in config.administrations) {
+        final nom = admin.nom.trim();
+        if (nom.isEmpty) continue;
+        rub[nom] = RubriqueStat(
+          rubrique: nom,
+          pourcentage: admin.pourcentage,
+          collecte: baseRepartition * (admin.pourcentage / 100),
+        );
+      }
     }
 
     final Map<String, SectionStat> secStats = {};
@@ -385,7 +393,7 @@ extension FraisScolairesRapports on FraisScolaires {
         String? classFilter,
       }) {
     final repere = _dateRepereMois(mois);
-    final depenses = (depensesByYear[currentYear] ?? []).where((d) {
+    final depenses = depensesDeCaisse(kCaissePrincipale).where((d) {
       final eff = _depenseDateEffective(d);
       final bool okPeriode =
           eff.year == repere.year && eff.month == repere.month;
@@ -395,7 +403,7 @@ extension FraisScolairesRapports on FraisScolaires {
 
     // ⚡ NOUVEAU — entrées d'argent du même mois (mois d'imputation pris en
     // compte, comme pour les dépenses).
-    final entrees = (entreesByYear[currentYear] ?? []).where((e) {
+    final entrees = entreesDeCaisse(kCaissePrincipale).where((e) {
       final eff = _entreeDateEffective(e);
       final bool okPeriode =
           eff.year == repere.year && eff.month == repere.month;
@@ -489,8 +497,15 @@ extension FraisScolairesRapports on FraisScolaires {
     String? sectionFilter,
     String? city,
     bool inclureEffectifPayes = true,
+    // ⚡ NOUVEAU — caisse du rapport (frais principaux par défaut).
+    String caisse = kCaissePrincipale,
   }) async {
     await rapportPersonnalise.charger();
+    // L'effectif des élèves ayant payé concerne le minerval seulement.
+    if (caisse != kCaissePrincipale) inclureEffectifPayes = false;
+    final String suffixeCaisse = caisse == kCaissePrincipale
+        ? ''
+        : ' — ${libelleCaisse(caisse).toUpperCase()}';
 
     final String? moisSel = (period == 'month' &&
         mois != null &&
@@ -503,16 +518,26 @@ extension FraisScolairesRapports on FraisScolaires {
     final String titre;
 
     if (moisSel != null) {
-      stats = _computeDepensesStatsMois(moisSel, sectionFilter: sectionFilter);
-      titre = "RAPPORT DES DÉPENSES — ${_libelleMoisCalendrier(moisSel)}";
+      stats = caisse == kCaissePrincipale
+          ? _computeDepensesStatsMois(moisSel, sectionFilter: sectionFilter)
+          : computeDepensesStatsCaisse(caisse, 'month',
+          mois: moisSel, sectionFilter: sectionFilter);
+      titre = "RAPPORT DES DÉPENSES$suffixeCaisse — "
+          "${_libelleMoisCalendrier(moisSel)}";
     } else {
       final String periodeCalc = period == 'today' ? 'today' : 'year';
-      stats = _rapportPersonnaliseEnVigueur
-          ? _computeDepensesStatsRapport(periodeCalc, sectionFilter: sectionFilter)
-          : computeDepensesStats(periodeCalc, sectionFilter: sectionFilter);
+      if (caisse != kCaissePrincipale) {
+        stats = computeDepensesStatsCaisse(caisse, periodeCalc,
+            sectionFilter: sectionFilter);
+      } else {
+        stats = _rapportPersonnaliseEnVigueur
+            ? _computeDepensesStatsRapport(periodeCalc,
+            sectionFilter: sectionFilter)
+            : computeDepensesStats(periodeCalc, sectionFilter: sectionFilter);
+      }
       titre = periodeCalc == 'today'
-          ? "RAPPORT DES DÉPENSES — AUJOURD'HUI"
-          : "RAPPORT DES DÉPENSES — ANNÉE $currentYear";
+          ? "RAPPORT DES DÉPENSES$suffixeCaisse — AUJOURD'HUI"
+          : "RAPPORT DES DÉPENSES$suffixeCaisse — ANNÉE $currentYear";
     }
 
     if (stats.depenses.isEmpty) {
@@ -3232,6 +3257,8 @@ extension FraisScolairesRapports on FraisScolaires {
     String periode = 'year',
     String? mois, // ⚡ NOUVEAU — mois scolaire choisi (période 'month')
   }) async {
+    // ⚡ Montants personnalisés des autres frais (fenêtre cachée).
+    await rapportPersonnalise.charger();
     final String? moisSel =
     (periode == 'month' && mois != null && months.contains(mois))
         ? mois
@@ -3322,19 +3349,23 @@ extension FraisScolairesRapports on FraisScolaires {
       if (sectionFilter != null && section != sectionFilter) continue;
       if (classFilter != null && classe != classFilter) continue;
 
+      // ⚡ Montant affiché sur le rapport (montants personnalisés des autres
+      // frais, fenêtre cachée) ; montant réel si rien n'est défini.
+      final double rap = versMontantRapportAutreFrais(p, eleve);
       entrees.add({
         'p': p,
         'eleve': eleve,
         'section': section,
         'classe': classe,
         'tranche': _libelleTranchePaiement(p, eleve),
+        'rap': rap,
       });
-      total += p.montant;
+      total += rap;
       if (eleve != null) {
         elevesDistincts[eleve.id] = eleve;
       } else {
         nbSansFiche++;
-        montantSansFiche += p.montant;
+        montantSansFiche += rap;
       }
     }
 
@@ -3396,7 +3427,7 @@ extension FraisScolairesRapports on FraisScolaires {
         classe.isEmpty ? '-' : classe,
         p.autreFraisNom,
         tranche.isEmpty ? '-' : tranche,
-        p.montant.toStringAsFixed(0),
+        (en['rap'] as double).toStringAsFixed(0),
         p.dateFormatee,
       ]);
     }
@@ -3438,8 +3469,8 @@ extension FraisScolairesRapports on FraisScolaires {
         final String k = cleSC(s, c);
         assurerCle(k, s, c);
         concernesParCle[k]!.add(p.eleveId);
-        totalParCle[k] = (totalParCle[k] ?? 0) + p.montant;
-        montantsParCle[k]!.add(p.montant);
+        totalParCle[k] = (totalParCle[k] ?? 0) + (en['rap'] as double);
+        montantsParCle[k]!.add(en['rap'] as double);
       }
 
       final fraisDuGroupe =
@@ -3473,7 +3504,7 @@ extension FraisScolairesRapports on FraisScolaires {
         assurerCle(k, e.section, e.classe);
         concernesParCle[k]!.add(e.id);
         montantsParCle[k]!
-            .add(getMontantAutreFraisPourEleve(fraisApplicable, e));
+            .add(montantDuRapportAutreFrais(fraisApplicable, e));
         elevesExamines.add(e.id);
         classer(k, e, fraisApplicable);
       }
@@ -3729,15 +3760,19 @@ extension FraisScolairesRapports on FraisScolaires {
               final ventilation =
               FraisScolaires.ventilerPaiementsAutreFrais(tranchesP, ordonnes);
               final cles = ventilation[idxP].keys.toList()..sort();
+              // ⚡ Montants du rapport : même proportion que le paiement.
+              final double ratioRap = p.montant == 0
+                  ? 1.0
+                  : (en['rap'] as double) / p.montant;
               for (final j in cles) {
-                parts.add(MapEntry(j + 1, ventilation[idxP][j]!));
+                parts.add(MapEntry(j + 1, ventilation[idxP][j]! * ratioRap));
                 nomsParts.add('${tranchesP[j].nom.trim()} '
                     '(${j + 1}/${tranchesP.length})');
               }
             }
           }
           if (parts.isEmpty) {
-            parts.add(MapEntry(p.trancheNumero, p.montant));
+            parts.add(MapEntry(p.trancheNumero, en['rap'] as double));
             nomsParts.add(libelle);
           }
           for (var q = 0; q < parts.length; q++) {
@@ -3894,6 +3929,26 @@ extension FraisScolairesRapports on FraisScolaires {
 
     final AutreFraisGroupe? grp = groupe;
     final String numeroDetail = aDesTranches ? "4" : "3";
+    // ⚡ Montant du frais affiché dans l'en-tête : montants du rapport si
+    // des montants personnalisés sont définis pour ce type.
+    double grpMin = grp?.montantMin ?? 0;
+    double grpMax = grp?.montantMax ?? 0;
+    if (grp != null && rapportPersonnalise.enVigueurAutres) {
+      final Set<double> vus = {};
+      for (final f in autresFrais) {
+        if (!grp.ids.contains(f.id)) continue;
+        for (final e in elevesCaisse) {
+          if (autreFraisAppliesToStudent(f, e)) {
+            vus.add(montantDuRapportAutreFrais(f, e));
+          }
+        }
+      }
+      if (vus.isNotEmpty) {
+        final l = vus.toList()..sort();
+        grpMin = l.first;
+        grpMax = l.last;
+      }
+    }
 
     final pdf = pw.Document();
     pdf.addPage(
@@ -3960,11 +4015,11 @@ extension FraisScolairesRapports on FraisScolaires {
                 if (grp != null) ...[
                   pw.SizedBox(height: 2),
                   pw.Text(
-                    grp.montantMin == grp.montantMax
-                        ? "Montant du frais : ${formatMontant(grp.montantMin)} FC"
+                    grpMin == grpMax
+                        ? "Montant du frais : ${formatMontant(grpMin)} FC"
                         : "Montants du frais selon la section/classe : de "
-                        "${formatMontant(grp.montantMin)} FC à "
-                        "${formatMontant(grp.montantMax)} FC",
+                        "${formatMontant(grpMin)} FC à "
+                        "${formatMontant(grpMax)} FC",
                     style: const pw.TextStyle(fontSize: 11),
                   ),
                 ],
@@ -4145,22 +4200,33 @@ extension FraisScolairesRapports on FraisScolaires {
     final sectionLabel = sectionFilter ?? 'Toutes les sections';
     final classeLabel = classFilter ?? 'Toutes les classes';
 
+    // ⚡ Montants personnalisés des autres frais (fenêtre cachée) : les
+    // montants de la liste sont ramenés aux montants du rapport, dans la
+    // même proportion que le montant dû de l'élève.
+    await rapportPersonnalise.charger();
+    double ratioRapport(Eleve e) {
+      final double reel = getMontantAutreFraisPourEleve(frais, e);
+      if (reel <= 0) return 1.0;
+      return montantDuRapportAutreFrais(frais, e) / reel;
+    }
+
     double totDu = 0, totPaye = 0, totReste = 0;
     final rows = <List<String>>[];
     for (var i = 0; i < lignes.length; i++) {
       final l = lignes[i];
-      totDu += l.montantDu;
-      totPaye += l.montantPaye;
-      totReste += l.reste;
       final e = l.eleve;
+      final double r = ratioRapport(e);
+      totDu += l.montantDu * r;
+      totPaye += l.montantPaye * r;
+      totReste += l.reste * r;
       rows.add([
         '${i + 1}',
         '${e.nom} ${e.postNom} ${e.prenom}'.trim(),
         e.section,
         e.classe,
-        formatMontant(l.montantDu),
-        formatMontant(l.montantPaye),
-        formatMontant(l.reste),
+        formatMontant(l.montantDu * r),
+        formatMontant(l.montantPaye * r),
+        formatMontant(l.reste * r),
         if (!payes) l.partiel ? 'Partiel' : 'Rien versé',
       ]);
     }

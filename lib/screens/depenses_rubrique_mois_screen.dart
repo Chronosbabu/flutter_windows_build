@@ -15,8 +15,14 @@ import '../frais_scolaires.dart';
 // ============================================================================
 class DepensesRubriqueMoisScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
+  // ⚡ NOUVEAU — caisse affichée (frais principaux par défaut).
+  final String caisse;
 
-  const DepensesRubriqueMoisScreen({super.key, required this.fraisScolaires});
+  const DepensesRubriqueMoisScreen({
+    super.key,
+    required this.fraisScolaires,
+    this.caisse = kCaissePrincipale,
+  });
 
   @override
   State<DepensesRubriqueMoisScreen> createState() =>
@@ -53,15 +59,27 @@ class _DepensesRubriqueMoisScreenState
     super.dispose();
   }
 
-  DepensePeriodeStats _stats(String mois) => mois == _annee
-      ? fs.depensesStatsAnnee(sectionFilter: _section)
-      : fs.depensesStatsPourMois(mois, sectionFilter: _section);
+  bool get _principale => widget.caisse == kCaissePrincipale;
+
+  DepensePeriodeStats _stats(String mois) {
+    if (!_principale) {
+      return mois == _annee
+          ? fs.computeDepensesStatsCaisse(widget.caisse, 'year',
+          sectionFilter: _section)
+          : fs.computeDepensesStatsCaisse(widget.caisse, 'month',
+          mois: mois, sectionFilter: _section);
+    }
+    return mois == _annee
+        ? fs.depensesStatsAnnee(sectionFilter: _section)
+        : fs.depensesStatsPourMois(mois, sectionFilter: _section);
+  }
 
   // Rubriques dans l'ordre : administrations des paramètres, puis les
   // autres rubriques qui ont des mouvements.
   List<RubriqueStat> _rubriquesOrdonnees(DepensePeriodeStats s) {
-    final ordre = fs.config.administrations
-        .map((a) => a.nom.trim())
+    final ordre = (_principale
+        ? fs.config.administrations.map((a) => a.nom.trim())
+        : fs.rubriquesCaisse(widget.caisse).map((r) => r.nom))
         .where((n) => n.isNotEmpty)
         .toList();
     final liste = s.rubriques
@@ -82,7 +100,7 @@ class _DepensesRubriqueMoisScreenState
 
   // Toutes les rubriques connues sur l'année (pour le filtre et le tableau).
   List<String> _toutesRubriques() =>
-      _rubriquesOrdonnees(fs.depensesStatsAnnee(sectionFilter: _section))
+      _rubriquesOrdonnees(_stats(_annee))
           .map((r) => r.rubrique)
           .toList();
 
@@ -501,7 +519,10 @@ class _DepensesRubriqueMoisScreenState
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Dépenses par rubrique et par mois"),
+        title: Text(_principale
+            ? "Dépenses par rubrique et par mois"
+            : "Dépenses par rubrique et par mois — "
+            "${libelleCaisse(widget.caisse)}"),
         bottom: TabBar(
           controller: _tabs,
           tabs: const [

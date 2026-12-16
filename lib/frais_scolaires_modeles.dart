@@ -28,6 +28,43 @@ const String kEntreeDon = 'don';
 const String kEntreeSubvention = 'subvention';
 const String kEntreeAutre = 'autre_apport';
 
+// ⚡ NOUVEAU — CAISSES (budgets séparés) d'une dépense ou d'une entrée :
+//   - kCaissePrincipale : frais principaux (minerval). Valeur par défaut,
+//     jamais écrite dans le JSON (anciennes sauvegardes inchangées).
+//   - kCaisseAutresFrais : argent des autres frais (Frais de l'État...).
+//   - kCaisseRetenue : argent retenu par les montants personnalisés du
+//     rapport (accessible seulement avec le mot de passe du rapport).
+const String kCaissePrincipale = 'principal';
+const String kCaisseAutresFrais = 'autres';
+const String kCaisseRetenue = 'retenu';
+const List<String> kToutesCaisses = [
+  kCaissePrincipale,
+  kCaisseAutresFrais,
+  kCaisseRetenue,
+];
+
+/// Valeur de caisse lue dans le JSON : toute valeur inconnue ou absente
+/// redevient la caisse principale (comportement d'origine).
+String normaliserCaisse(dynamic brut) {
+  final String v = (brut is String ? brut : '').trim();
+  return (v == kCaisseAutresFrais || v == kCaisseRetenue)
+      ? v
+      : kCaissePrincipale;
+}
+
+/// Nom de la caisse affiché à l'écran et dans les rapports.
+String libelleCaisse(String caisse) {
+  switch (caisse) {
+    case kCaisseAutresFrais:
+      return 'Autres frais';
+    case kCaisseRetenue:
+      return 'Argent retenu';
+    case kCaissePrincipale:
+    default:
+      return 'Frais principaux (minerval)';
+  }
+}
+
 String formatMontant(double v) {
   final neg = v < -0.5;
   final s = v.abs().round().toString();
@@ -95,6 +132,10 @@ class Depense {
   // rapports mensuels (ex. "Octobre"). null = on utilise la date de la
   // dépense comme avant (compatibilité avec les dépenses existantes).
   String? moisImputation;
+  // ⚡ NOUVEAU — caisse (budget) d'où sort l'argent : kCaissePrincipale,
+  // kCaisseAutresFrais ou kCaisseRetenue. Écrite dans le JSON seulement si
+  // elle n'est pas la caisse principale.
+  String caisse;
 
   Depense({
     required this.id,
@@ -107,6 +148,7 @@ class Depense {
     List<String>? classes,
     this.rubrique = '',
     this.moisImputation,
+    this.caisse = kCaissePrincipale,
   })  : sections = sections ?? [],
         classes = classes ?? [];
 
@@ -134,6 +176,7 @@ class Depense {
           [],
       rubrique: json['rubrique'] as String? ?? '',
       moisImputation: json['moisImputation'] as String?,
+      caisse: normaliserCaisse(json['caisse']),
     );
   }
 
@@ -148,6 +191,7 @@ class Depense {
     'classes': classes,
     'rubrique': rubrique,
     'moisImputation': moisImputation,
+    if (caisse != kCaissePrincipale) 'caisse': caisse,
   };
 
   String get dateFormatee {
@@ -207,6 +251,8 @@ class Entree {
   bool annulee;
   DateTime? dateAnnulation;
   String? motifAnnulation;
+  // ⚡ NOUVEAU — caisse (budget) qui reçoit l'argent (voir Depense.caisse).
+  String caisse;
 
   Entree({
     required this.id,
@@ -225,6 +271,7 @@ class Entree {
     this.annulee = false,
     this.dateAnnulation,
     this.motifAnnulation,
+    this.caisse = kCaissePrincipale,
   })  : sections = sections ?? [],
         classes = classes ?? [];
 
@@ -260,6 +307,7 @@ class Entree {
           ? DateTime.tryParse(json['dateAnnulation'] as String)
           : null,
       motifAnnulation: json['motifAnnulation'] as String?,
+      caisse: normaliserCaisse(json['caisse']),
     );
   }
 
@@ -280,6 +328,7 @@ class Entree {
     'annulee': annulee,
     'dateAnnulation': dateAnnulation?.toIso8601String(),
     'motifAnnulation': motifAnnulation,
+    if (caisse != kCaissePrincipale) 'caisse': caisse,
   };
 
   String get dateFormatee {
@@ -830,9 +879,54 @@ class Signataire {
 /// un autre depuis la fenêtre cachée).
 const String kMotDePasseRapportPersonnalise = 'Rapport@2026';
 
+/// ⚡ NOUVEAU — montants du rapport pour UN type d'autre frais (ex : Frais de
+/// l'État). Priorité : classe, puis section, puis toute l'école.
+class MontantsRapportAutreFrais {
+  /// Montant du rapport pour toute l'école (null = montant réel).
+  double? tout;
+
+  /// { 'Primaire': 8000 }
+  Map<String, double> parSection;
+
+  /// { 'Primaire|1ère': 7000 } (clé = section|numéro de classe)
+  Map<String, double> parClasse;
+
+  MontantsRapportAutreFrais({
+    this.tout,
+    Map<String, double>? parSection,
+    Map<String, double>? parClasse,
+  })  : parSection = parSection ?? {},
+        parClasse = parClasse ?? {};
+
+  bool get vide =>
+      (tout == null || tout! <= 0) && parSection.isEmpty && parClasse.isEmpty;
+
+  double? montantPour(String section, String classeNumero) {
+    final double? c =
+        parClasse[RapportPersonnalise.cleClasse(section, classeNumero)];
+    if (c != null && c > 0) return c;
+    final double? s = parSection[section];
+    if (s != null && s > 0) return s;
+    if (tout != null && tout! > 0) return tout;
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => {
+    if (tout != null && tout! > 0) 'tout': tout,
+    'parSection': parSection,
+    'parClasse': parClasse,
+  };
+}
+
 class RapportPersonnalise {
   /// Interrupteur général.
   bool actif = false;
+
+  // ⚡ NOUVEAU — montants du rapport des AUTRES FRAIS, par type de frais
+  // (clé = nom normalisé du type, comme AutreFraisGroupe.cle), avec leur
+  // propre interrupteur (indépendant de celui du minerval).
+  bool autresActif = false;
+  Map<String, MontantsRapportAutreFrais> parAutreFrais = {};
 
   /// Montant du rapport par section : { 'Maternelle': 60000 }
   Map<String, double> parSection = {};
@@ -872,6 +966,41 @@ class RapportPersonnalise {
     return parClasse[cleClasse(section, classeNumero)] ?? parSection[section];
   }
 
+  /// ⚡ NOUVEAU — vrai si les montants des autres frais sont activés ET
+  /// qu'au moins un montant est défini.
+  bool get enVigueurAutres =>
+      autresActif && parAutreFrais.values.any((m) => !m.vide);
+
+  /// ⚡ NOUVEAU — vrai si au moins une des deux fonctions est en vigueur.
+  bool get unMontantEnVigueur => enVigueur || enVigueurAutres;
+
+  /// ⚡ NOUVEAU — montant du rapport d'un autre frais pour un élève de
+  /// [section] / [classeNumero]. Null si rien n'est défini (montant réel).
+  double? montantAutrePour(
+      String cleType, String section, String classeNumero) {
+    if (!enVigueurAutres) return null;
+    final m = parAutreFrais[cleType];
+    if (m == null || m.vide) return null;
+    return m.montantPour(section, classeNumero);
+  }
+
+  Map<String, MontantsRapportAutreFrais> _lireAutres(dynamic brut) {
+    final Map<String, MontantsRapportAutreFrais> result = {};
+    if (brut is Map) {
+      brut.forEach((k, v) {
+        if (v is! Map) return;
+        final dynamic t = v['tout'];
+        final m = MontantsRapportAutreFrais(
+          tout: (t is num && t > 0) ? t.toDouble() : null,
+          parSection: _lireMontants(v['parSection']),
+          parClasse: _lireMontants(v['parClasse']),
+        );
+        if (!m.vide) result[k.toString()] = m;
+      });
+    }
+    return result;
+  }
+
   Map<String, double> _lireMontants(dynamic brut) {
     final Map<String, double> result = {};
     if (brut is Map) {
@@ -893,12 +1022,16 @@ class RapportPersonnalise {
         actif = false;
         parSection = {};
         parClasse = {};
+        autresActif = false;
+        parAutreFrais = {};
       } else {
         final data = json.decode(brut);
         if (data is Map) {
           actif = data['actif'] == true;
           parSection = _lireMontants(data['parSection']);
           parClasse = _lireMontants(data['parClasse']);
+          autresActif = data['autresActif'] == true;
+          parAutreFrais = _lireAutres(data['parAutreFrais']);
         }
       }
     } catch (_) {
@@ -906,6 +1039,8 @@ class RapportPersonnalise {
       actif = false;
       parSection = {};
       parClasse = {};
+      autresActif = false;
+      parAutreFrais = {};
     }
 
     // ⚡ NOUVEAU — chargement du mot de passe choisi par l'utilisateur.
@@ -933,6 +1068,11 @@ class RapportPersonnalise {
           'actif': actif,
           'parSection': parSection,
           'parClasse': parClasse,
+          'autresActif': autresActif,
+          'parAutreFrais': {
+            for (final e in parAutreFrais.entries)
+              if (!e.value.vide) e.key: e.value.toJson(),
+          },
         }),
       );
       return ok;

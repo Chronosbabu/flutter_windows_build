@@ -517,12 +517,16 @@ class JournalCaisseCalcul {
     final List<OperationCaisse> depenses = [];
     final List<OperationCaisse> entrees = [];
     if (section == null && classe == null) {
+      // ⚡ Caisse « Argent retenu » exclue : elle est confidentielle (mot
+      // de passe du rapport) et a son propre suivi.
       for (final d in fs.depensesByYear[fs.currentYear] ?? const <Depense>[]) {
+        if (d.caisse == kCaisseRetenue) continue;
         if (!dansPeriodeDate(d.date)) continue;
         depenses.add(OperationCaisse(
             d.date, 'Dépense : ${d.motif}', d.montant));
       }
       for (final en in fs.entreesByYear[fs.currentYear] ?? const <Entree>[]) {
+        if (en.caisse == kCaisseRetenue) continue;
         if (en.annulee || !dansPeriodeDate(en.date)) continue;
         entrees.add(OperationCaisse(
             en.date,

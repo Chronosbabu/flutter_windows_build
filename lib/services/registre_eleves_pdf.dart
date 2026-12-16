@@ -575,6 +575,203 @@ class RegistreEleves {
     }
   }
 
+  /// Récapitulatif placé en tête du PDF : total général et effectif de
+  /// chaque classe (mêmes chiffres que la fenêtre du logiciel).
+  static List<pw.Widget> _recapitulatif(FraisScolaires fs, List<Eleve> eleves,
+      List<GroupeRegistre> groupes, String titre, String description,
+      String dateHeure) {
+    final s = compterSexes(eleves);
+    return [
+      pw.Center(
+        child: pw.Text(fs.config.schoolName.toUpperCase(),
+            style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold)),
+      ),
+      pw.SizedBox(height: 3),
+      pw.Center(
+        child: pw.Text('$titre — Année scolaire ${fs.currentYear}',
+            style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold)),
+      ),
+      if (description.trim().isNotEmpty) ...[
+        pw.SizedBox(height: 2),
+        pw.Center(
+          child: pw.Text('Filtres : $description',
+              style: pw.TextStyle(
+                  fontSize: 9,
+                  fontStyle: pw.FontStyle.italic,
+                  color: PdfColors.grey800)),
+        ),
+      ],
+      pw.SizedBox(height: 2),
+      pw.Center(
+        child: pw.Text('Imprimé le : $dateHeure',
+            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700)),
+      ),
+      pw.SizedBox(height: 8),
+      pw.Center(
+        child: pw.Text(
+          'EFFECTIF TOTAL : ${eleves.length} élève(s)  —  '
+          '${s['M']} garçon(s), ${s['F']} fille(s)'
+          '${(s['?'] ?? 0) > 0 ? ', ${s['?']} non précisé' : ''}',
+          style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
+        ),
+      ),
+      pw.SizedBox(height: 6),
+      pw.Table(
+        border: pw.TableBorder.all(width: 0.5, color: PdfColors.grey800),
+        columnWidths: const {
+          0: pw.FlexColumnWidth(3),
+          1: pw.FlexColumnWidth(1),
+          2: pw.FlexColumnWidth(1),
+          3: pw.FlexColumnWidth(1),
+        },
+        children: [
+          pw.TableRow(
+            decoration: const pw.BoxDecoration(color: PdfColors.grey300),
+            children: [
+              _cell('SECTION — CLASSE', gras: true, taille: 8),
+              _cell('EFFECTIF', gras: true, centre: true, taille: 8),
+              _cell('GARÇONS', gras: true, centre: true, taille: 8),
+              _cell('FILLES', gras: true, centre: true, taille: 8),
+            ],
+          ),
+          for (final g in groupes)
+            pw.TableRow(children: [
+              _cell('${g.section} — ${g.classe}', taille: 8),
+              _cell('${g.eleves.length}', centre: true, taille: 8),
+              _cell('${compterSexes(g.eleves)['M']}', centre: true, taille: 8),
+              _cell('${compterSexes(g.eleves)['F']}', centre: true, taille: 8),
+            ]),
+          pw.TableRow(
+            decoration: const pw.BoxDecoration(color: PdfColors.grey200),
+            children: [
+              _cell('TOTAL', gras: true, taille: 8),
+              _cell('${eleves.length}', gras: true, centre: true, taille: 8),
+              _cell('${s['M']}', gras: true, centre: true, taille: 8),
+              _cell('${s['F']}', gras: true, centre: true, taille: 8),
+            ],
+          ),
+        ],
+      ),
+    ];
+  }
+
+  /// ⚡ Liste simple des élèves (bouton de téléchargement du registre) :
+  /// exactement les élèves affichés dans la fenêtre, classe par classe,
+  /// avec l'effectif de chaque classe et le total général.
+  static Future<Map<String, dynamic>> genererListeSimple({
+    required FraisScolaires fs,
+    required List<Eleve> eleves,
+    required String filename,
+    String description = '',
+  }) async {
+    final pdf = documentListeSimple(
+        fs: fs, eleves: eleves, description: description);
+    return await _enregistrer(pdf, filename);
+  }
+
+  /// Construit le document de la liste simple (sans l'enregistrer).
+  static pw.Document documentListeSimple({
+    required FraisScolaires fs,
+    required List<Eleve> eleves,
+    String description = '',
+    bool compresser = true,
+  }) {
+    final pdf = pw.Document(compress: compresser);
+    final dateHeure = _dateHeure();
+    final groupes = grouper(fs, eleves);
+    for (final g in groupes) {
+      g.eleves.sort((a, b) =>
+          '${a.nom} ${a.postNom} ${a.prenom}'
+              .toLowerCase()
+              .compareTo('${b.nom} ${b.postNom} ${b.prenom}'.toLowerCase()));
+    }
+    final widgets = <pw.Widget>[
+      ..._recapitulatif(
+          fs, eleves, groupes, 'LISTE DES ÉLÈVES', description, dateHeure),
+    ];
+    if (eleves.isEmpty) {
+      widgets.add(pw.SizedBox(height: 12));
+      widgets.add(pw.Center(
+          child: pw.Text('Aucun élève ne correspond à ces filtres.',
+              style: const pw.TextStyle(fontSize: 12))));
+    }
+    for (final g in groupes) {
+      final sg = compterSexes(g.eleves);
+      widgets.add(pw.SizedBox(height: 14));
+      widgets.add(pw.Text(
+        '${g.section} — ${g.classe}  |  Effectif : ${g.eleves.length} '
+        '(${sg['M']} garçon(s), ${sg['F']} fille(s)'
+        '${(sg['?'] ?? 0) > 0 ? ', ${sg['?']} non précisé' : ''})',
+        style: pw.TextStyle(fontSize: 10.5, fontWeight: pw.FontWeight.bold),
+      ));
+      widgets.add(pw.SizedBox(height: 4));
+      const titres = [
+        'N°',
+        'NOM',
+        'POST-NOM',
+        'PRÉNOM',
+        'SEXE',
+        'DATE DE NAISSANCE',
+        'ÂGE',
+        'CLASSE',
+      ];
+      widgets.add(pw.Table(
+        border: pw.TableBorder.all(width: 0.5, color: PdfColors.grey800),
+        columnWidths: const {
+          0: pw.FlexColumnWidth(0.5),
+          1: pw.FlexColumnWidth(1.7),
+          2: pw.FlexColumnWidth(1.7),
+          3: pw.FlexColumnWidth(1.7),
+          4: pw.FlexColumnWidth(0.6),
+          5: pw.FlexColumnWidth(1.2),
+          6: pw.FlexColumnWidth(0.8),
+          7: pw.FlexColumnWidth(1.2),
+        },
+        children: [
+          pw.TableRow(
+            repeat: true,
+            decoration: const pw.BoxDecoration(color: PdfColors.grey300),
+            children: titres
+                .map((t) => _cell(t, gras: true, centre: true, taille: 8))
+                .toList(),
+          ),
+          for (var i = 0; i < g.eleves.length; i++)
+            pw.TableRow(children: [
+              _cell('${i + 1}', centre: true, taille: 8.5),
+              _cell(g.eleves[i].nom, taille: 8.5),
+              _cell(g.eleves[i].postNom, taille: 8.5),
+              _cell(
+                  g.eleves[i].sorti
+                      ? '${g.eleves[i].prenom} [Sorti]'
+                      : g.eleves[i].prenom,
+                  taille: 8.5),
+              _cell(lireSexe(g.eleves[i]), centre: true, taille: 8.5),
+              _cell(g.eleves[i].dateNaissance.trim(),
+                  centre: true, taille: 8.5),
+              _cell(lireAge(g.eleves[i]), centre: true, taille: 8.5),
+              _cell(g.eleves[i].classe, centre: true, taille: 8.5),
+            ]),
+        ],
+      ));
+    }
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4.landscape,
+        margin: const pw.EdgeInsets.all(24),
+        footer: (pw.Context context) => pw.Align(
+          alignment: pw.Alignment.centerRight,
+          child: pw.Text(
+            'Page ${context.pageNumber} / ${context.pagesCount}',
+            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey700),
+          ),
+        ),
+        build: (pw.Context context) => widgets,
+      ),
+    );
+    return pdf;
+  }
+
   static Future<Map<String, dynamic>> genererPdf({
     required FraisScolaires fs,
     required List<Eleve> eleves,
@@ -587,6 +784,11 @@ class RegistreEleves {
     final dateHeure = _dateHeure();
     final groupes = grouper(fs, eleves);
     final widgets = <pw.Widget>[];
+    if (groupes.length > 1) {
+      widgets.addAll(_recapitulatif(fs, eleves, groupes,
+          'REGISTRE DES ÉLÈVES', description, dateHeure));
+      widgets.add(pw.NewPage());
+    }
 
     for (var i = 0; i < groupes.length; i++) {
       final g = groupes[i];

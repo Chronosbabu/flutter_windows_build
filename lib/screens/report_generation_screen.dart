@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../frais_scolaires.dart';
+import 'mot_de_passe_rapport.dart';
+import 'repartition_screen.dart';
 
 class ReportGenerationScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
@@ -78,7 +80,7 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
       final bool? acces = await showDialog<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => const _MotDePasseRapportDialog(),
+        builder: (_) => const MotDePasseRapportDialog(),
       );
       if (acces != true || !mounted) return;
 
@@ -94,7 +96,7 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              rapportPersonnalise.enVigueur
+              rapportPersonnalise.unMontantEnVigueur
                   ? "✅ Montants du rapport enregistrés et activés."
                   : "✅ Enregistré. Les rapports utilisent les montants réels.",
             ),
@@ -763,96 +765,6 @@ class _ReportGenerationScreenState extends State<ReportGenerationScreen> {
 }
 
 // ============================================================================
-// ⚡ NOUVEAU — BOÎTE DE DIALOGUE « MOT DE PASSE »
-// ============================================================================
-// Retourne true si le mot de passe est correct. Après 3 erreurs, l'accès est
-// verrouillé pendant 60 secondes (géré par rapportPersonnalise).
-// Le mot de passe est modifiable depuis la fenêtre suivante (bouton
-// « Changer le mot de passe »).
-// ============================================================================
-class _MotDePasseRapportDialog extends StatefulWidget {
-  const _MotDePasseRapportDialog();
-
-  @override
-  State<_MotDePasseRapportDialog> createState() =>
-      _MotDePasseRapportDialogState();
-}
-
-class _MotDePasseRapportDialogState extends State<_MotDePasseRapportDialog> {
-  final TextEditingController _ctrl = TextEditingController();
-  bool _masque = true;
-  String? _erreur;
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  void _valider() {
-    final String? erreur = rapportPersonnalise.verifierMotDePasse(_ctrl.text);
-    if (erreur == null) {
-      Navigator.pop(context, true);
-      return;
-    }
-    setState(() {
-      _erreur = erreur;
-      _ctrl.clear();
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Row(
-        children: [
-          Icon(Icons.lock_outline, color: Colors.indigo),
-          SizedBox(width: 8),
-          Text("Accès protégé"),
-        ],
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text("Entrez le mot de passe pour continuer."),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _ctrl,
-            autofocus: true,
-            obscureText: _masque,
-            enableSuggestions: false,
-            autocorrect: false,
-            onSubmitted: (_) => _valider(),
-            decoration: InputDecoration(
-              labelText: "Mot de passe",
-              border: const OutlineInputBorder(),
-              errorText: _erreur,
-              errorMaxLines: 3,
-              suffixIcon: IconButton(
-                icon: Icon(
-                    _masque ? Icons.visibility : Icons.visibility_off),
-                onPressed: () => setState(() => _masque = !_masque),
-              ),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text("Annuler"),
-        ),
-        ElevatedButton(
-          onPressed: _valider,
-          child: const Text("Valider"),
-        ),
-      ],
-    );
-  }
-}
-
-// ============================================================================
 // ⚡ NOUVEAU — BOÎTE DE DIALOGUE « CHANGER LE MOT DE PASSE »
 // ============================================================================
 // Demande l'ancien mot de passe, puis le nouveau (2 fois). Retourne true si
@@ -1052,6 +964,20 @@ class _RapportPersonnaliseDialogState
   final Map<String, String> _sectionDeCle = {};
   final Map<String, String> _classeDeCle = {};
 
+  // ⚡ NOUVEAU — montants du rapport des AUTRES FRAIS (par type de frais).
+  late bool _autresActif;
+  late List<AutreFraisGroupe> _types;
+  String? _typeChoisi;
+  // Clés : type | type\u0001section | type\u0001section|classe
+  final Map<String, TextEditingController> _ctrlAutres = {};
+  late List<SourceArgentRetenu> _resumeRetenu;
+  bool _rapportRetenuEnCours = false;
+
+  static String _cleAutreSection(String type, String section) =>
+      '$type\u0001$section';
+  static String _cleAutreClasse(String type, String section, String classe) =>
+      '$type\u0001${RapportPersonnalise.cleClasse(section, classe)}';
+
   FraisScolaires get fs => widget.fs;
 
   String _fmt(double? v) {
@@ -1064,6 +990,24 @@ class _RapportPersonnaliseDialogState
     super.initState();
     _actif = rapportPersonnalise.actif;
     _diff = fs.differenceAccumuleeRapport();
+    _autresActif = rapportPersonnalise.autresActif;
+    _types = fs.getAutresFraisGroupes();
+    _typeChoisi = _types.isEmpty ? null : _types.first.cle;
+    _resumeRetenu = fs.resumeArgentRetenu();
+    for (final t in _types) {
+      final m = rapportPersonnalise.parAutreFrais[t.cle];
+      _ctrlAutres[t.cle] = TextEditingController(text: _fmt(m?.tout));
+      for (final section in fs.config.sections) {
+        _ctrlAutres[_cleAutreSection(t.cle, section)] =
+            TextEditingController(text: _fmt(m?.parSection[section]));
+        for (final classe in fs.getClassesForSection(section)) {
+          _ctrlAutres[_cleAutreClasse(t.cle, section, classe)] =
+              TextEditingController(
+                  text: _fmt(m?.parClasse[
+                  RapportPersonnalise.cleClasse(section, classe)]));
+        }
+      }
+    }
     for (final section in fs.config.sections) {
       _ctrlSection[section] = TextEditingController(
           text: _fmt(rapportPersonnalise.parSection[section]));
@@ -1085,6 +1029,9 @@ class _RapportPersonnaliseDialogState
     for (final c in _ctrlClasse.values) {
       c.dispose();
     }
+    for (final c in _ctrlAutres.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -1100,6 +1047,9 @@ class _RapportPersonnaliseDialogState
         c.clear();
       }
       for (final c in _ctrlClasse.values) {
+        c.clear();
+      }
+      for (final c in _ctrlAutres.values) {
         c.clear();
       }
       _erreur = null;
@@ -1171,6 +1121,64 @@ class _RapportPersonnaliseDialogState
       }
     }
 
+    // ⚡ NOUVEAU — montants du rapport des autres frais.
+    final Map<String, MontantsRapportAutreFrais> nouvAutres = {};
+    if (erreur == null) {
+      for (final t in _types) {
+        final m = MontantsRapportAutreFrais();
+        String? verifier(String texte, String cible, List<double> plage,
+            void Function(double) garder) {
+          if (texte.trim().isEmpty) return null;
+          final double? v = _valeur(texte);
+          if (v == null || v <= 0) {
+            return "${t.nom} : montant invalide pour $cible.";
+          }
+          if (plage[1] <= 0) {
+            return "${t.nom} : ce frais n'est pas défini pour $cible.";
+          }
+          if (v > plage[1] + 0.0001) {
+            return "${t.nom} › $cible : le montant du rapport "
+                "(${formatMontant(v)} FC) ne peut pas dépasser le montant "
+                "réel (${formatMontant(plage[1])} FC).";
+          }
+          if (v < plage[1]) garder(v);
+          return null;
+        }
+
+        erreur = verifier(
+          _ctrlAutres[t.cle]?.text ?? '',
+          "toute l'école",
+          fs.plageMontantsReelsAutreFrais(t.cle),
+              (v) => m.tout = v,
+        );
+        if (erreur != null) break;
+        for (final section in fs.config.sections) {
+          erreur = verifier(
+            _ctrlAutres[_cleAutreSection(t.cle, section)]?.text ?? '',
+            "la section « $section »",
+            fs.plageMontantsReelsAutreFrais(t.cle, section: section),
+                (v) => m.parSection[section] = v,
+          );
+          if (erreur != null) break;
+          for (final classe in fs.getClassesForSection(section)) {
+            erreur = verifier(
+              _ctrlAutres[_cleAutreClasse(t.cle, section, classe)]?.text ??
+                  '',
+              "$section › $classe",
+              fs.plageMontantsReelsAutreFrais(t.cle,
+                  section: section, classeNumero: classe),
+                  (v) => m.parClasse[
+              RapportPersonnalise.cleClasse(section, classe)] = v,
+            );
+            if (erreur != null) break;
+          }
+          if (erreur != null) break;
+        }
+        if (erreur != null) break;
+        if (!m.vide) nouvAutres[t.cle] = m;
+      }
+    }
+
     if (erreur != null) {
       setState(() => _erreur = erreur);
       return;
@@ -1186,10 +1194,23 @@ class _RapportPersonnaliseDialogState
     Map<String, double>.from(rapportPersonnalise.parSection);
     final Map<String, double> ancienClasse =
     Map<String, double>.from(rapportPersonnalise.parClasse);
+    final bool ancienAutresActif = rapportPersonnalise.autresActif;
+    final Map<String, MontantsRapportAutreFrais> ancienAutres =
+    Map<String, MontantsRapportAutreFrais>.from(
+        rapportPersonnalise.parAutreFrais);
 
     rapportPersonnalise.actif = _actif;
     rapportPersonnalise.parSection = nouvSection;
     rapportPersonnalise.parClasse = nouvClasse;
+    rapportPersonnalise.autresActif = _autresActif;
+    // Les montants des types d'autres frais qui n'existent plus sont gardés
+    // (ils reprendront effet si le type est recréé avec le même nom).
+    final Set<String> clesTypes = _types.map((t) => t.cle).toSet();
+    rapportPersonnalise.parAutreFrais = {
+      for (final e in ancienAutres.entries)
+        if (!clesTypes.contains(e.key)) e.key: e.value,
+      ...nouvAutres,
+    };
 
     final bool ok = await rapportPersonnalise.sauvegarder();
     if (!mounted) return;
@@ -1198,6 +1219,8 @@ class _RapportPersonnaliseDialogState
       rapportPersonnalise.actif = ancienActif;
       rapportPersonnalise.parSection = ancienSection;
       rapportPersonnalise.parClasse = ancienClasse;
+      rapportPersonnalise.autresActif = ancienAutresActif;
+      rapportPersonnalise.parAutreFrais = ancienAutres;
       setState(() {
         _enregistrement = false;
         _erreur = "Échec de l'enregistrement. Réessayez.";
@@ -1414,6 +1437,265 @@ class _RapportPersonnaliseDialogState
     );
   }
 
+  // --------------------------------------------------------------------------
+  // ⚡ NOUVEAU — AUTRES FRAIS : montants du rapport par type
+  // --------------------------------------------------------------------------
+  String _plageTexte(List<double> p) {
+    if (p[1] <= 0) return "non défini ici";
+    if ((p[1] - p[0]).abs() < 0.5) return "${formatMontant(p[0])} FC";
+    return "${formatMontant(p[0])} à ${formatMontant(p[1])} FC";
+  }
+
+  Widget _ligneAutre({
+    required String libelle,
+    required List<double> plage,
+    required TextEditingController ctrl,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(libelle,
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+                Text(
+                  "Montant réel : ${_plageTexte(plage)}",
+                  style: const TextStyle(fontSize: 11, color: Colors.grey),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 150,
+            child: TextField(
+              controller: ctrl,
+              enabled: plage[1] > 0,
+              keyboardType:
+              const TextInputType.numberWithOptions(decimal: true),
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9., ]')),
+              ],
+              decoration: const InputDecoration(
+                labelText: "Sur le rapport",
+                suffixText: "FC",
+                isDense: true,
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _lignesAutres() {
+    if (_types.isEmpty) {
+      return const [
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Text(
+            "Aucun autre frais configuré (Paramètres > Autres Frais de "
+                "Paiement).",
+            style: TextStyle(color: Colors.grey),
+          ),
+        ),
+      ];
+    }
+    final String type = _typeChoisi ?? _types.first.cle;
+    final widgets = <Widget>[
+      SwitchListTile(
+        contentPadding: EdgeInsets.zero,
+        value: _autresActif,
+        onChanged: (v) => setState(() => _autresActif = v),
+        title: const Text("Activer les montants des autres frais"),
+        subtitle: Text(
+          _autresActif
+              ? "Les rapports des autres frais afficheront les montants "
+              "saisis ci-dessous."
+              : "Désactivé : les rapports des autres frais affichent les "
+              "montants réels.",
+          style: const TextStyle(fontSize: 12),
+        ),
+      ),
+      DropdownButtonFormField<String>(
+        key: ValueKey('type_autre_$type'),
+        initialValue: type,
+        isExpanded: true,
+        decoration: const InputDecoration(
+          labelText: "Type d'autre frais",
+          border: OutlineInputBorder(),
+          isDense: true,
+        ),
+        items: _types
+            .map((t) => DropdownMenuItem(
+            value: t.cle,
+            child: Text(t.nom, overflow: TextOverflow.ellipsis)))
+            .toList(),
+        onChanged: (v) => setState(() => _typeChoisi = v),
+      ),
+      const SizedBox(height: 6),
+      const Text(
+        "Priorité : la classe, puis la section, puis toute l'école. Un "
+            "champ vide = montant réel. Les paiements partiels et les "
+            "tranches sont affichés proportionnellement.",
+        style: TextStyle(fontSize: 11, color: Colors.black54),
+      ),
+      _ligneAutre(
+        libelle: "Toute l'école",
+        plage: fs.plageMontantsReelsAutreFrais(type),
+        ctrl: _ctrlAutres[type]!,
+      ),
+    ];
+    for (final section in fs.config.sections) {
+      final plageSection =
+      fs.plageMontantsReelsAutreFrais(type, section: section);
+      widgets.add(Padding(
+        padding: const EdgeInsets.only(top: 10, bottom: 2),
+        child: Text(section,
+            style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: Colors.indigo)),
+      ));
+      widgets.add(_ligneAutre(
+        libelle: "Toute la section",
+        plage: plageSection,
+        ctrl: _ctrlAutres[_cleAutreSection(type, section)]!,
+      ));
+      for (final classe in fs.getClassesForSection(section)) {
+        final ctrl = _ctrlAutres[_cleAutreClasse(type, section, classe)];
+        if (ctrl == null) continue;
+        widgets.add(_ligneAutre(
+          libelle: classe,
+          plage: fs.plageMontantsReelsAutreFrais(type,
+              section: section, classeNumero: classe),
+          ctrl: ctrl,
+        ));
+      }
+    }
+    return widgets;
+  }
+
+  // --------------------------------------------------------------------------
+  // ⚡ NOUVEAU — ARGENT RETENU : résumé, gestion des dépenses et rapport
+  // --------------------------------------------------------------------------
+  Future<void> _ouvrirGestionArgentRetenu() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RepartitionScreen(
+          fraisScolaires: fs,
+          caisseInitiale: kCaisseRetenue,
+          argentRetenuDeverrouille: true,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {
+      _diff = fs.differenceAccumuleeRapport();
+      _resumeRetenu = fs.resumeArgentRetenu();
+    });
+  }
+
+  Future<void> _rapportArgentRetenu() async {
+    if (_rapportRetenuEnCours) return;
+    setState(() => _rapportRetenuEnCours = true);
+    final String dateJour = DateTime.now().toString().split(' ')[0];
+    final result = await fs.generateArgentRetenuPdf(
+      filename: "Rapport_ArgentRetenu_annual_$dateJour",
+      period: 'year',
+      city: fs.lastReportCity,
+    );
+    if (!mounted) return;
+    setState(() => _rapportRetenuEnCours = false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result['success'] == true
+          ? "✅ Rapport de l'argent retenu généré : ${result['path']}"
+          : "❌ ${result['error'] ?? 'Échec'}"),
+      backgroundColor: result['success'] == true ? Colors.green : Colors.red,
+    ));
+  }
+
+  Widget _blocArgentRetenu() {
+    final double total = _resumeRetenu.fold(0.0, (a, x) => a + x.retenu);
+    final double depenses = fs.getTotalDepensesCaisse(kCaisseRetenue);
+    final double entrees = fs.getTotalEntreesCaisse(kCaisseRetenue);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        border: Border.all(color: Colors.amber.shade300),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text("Argent retenu de l'année (enregistré)",
+              style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.brown.shade800)),
+          const SizedBox(height: 6),
+          if (_resumeRetenu.isEmpty)
+            const Text(
+              "Aucun argent retenu pour le moment (aucun montant actif ou "
+                  "aucun paiement concerné).",
+              style: TextStyle(fontSize: 12),
+            )
+          else
+            ..._resumeRetenu.map((x) => _ligneDifference(x.nom, x.retenu)),
+          const Divider(height: 12),
+          _ligneDifference("TOTAL retenu", total, gras: true),
+          _ligneDifference("Dépenses de l'argent retenu", depenses),
+          if (entrees > 0) _ligneDifference("Entrées d'argent", entrees),
+          _ligneDifference(
+              "Reste de l'argent retenu", total - depenses + entrees,
+              gras: true),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              ElevatedButton.icon(
+                onPressed:
+                _enregistrement ? null : _ouvrirGestionArgentRetenu,
+                icon: const Icon(Icons.account_balance_wallet, size: 18),
+                label: const Text("Dépenses, historique et preuves"),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: Colors.deepOrange,
+                  foregroundColor: Colors.white,
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: _enregistrement || _rapportRetenuEnCours
+                    ? null
+                    : _rapportArgentRetenu,
+                icon: _rapportRetenuEnCours
+                    ? const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.picture_as_pdf, size: 18),
+                label: const Text("Rapport de l'argent retenu (année)"),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            "Les chiffres tiennent compte des montants ENREGISTRÉS : après "
+                "un changement, enregistrez puis rouvrez cette fenêtre.",
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
@@ -1435,7 +1717,8 @@ class _RapportPersonnaliseDialogState
                 contentPadding: EdgeInsets.zero,
                 value: _actif,
                 onChanged: (v) => setState(() => _actif = v),
-                title: const Text("Activer les montants personnalisés"),
+                title: const Text(
+                    "Activer les montants personnalisés (minerval)"),
                 subtitle: Text(
                   _actif
                       ? "Les rapports PDF afficheront les montants saisis "
@@ -1476,17 +1759,24 @@ class _RapportPersonnaliseDialogState
               const SizedBox(height: 12),
               _blocDifference(),
               const SizedBox(height: 12),
+              _blocArgentRetenu(),
+              const SizedBox(height: 12),
               SegmentedButton<String>(
                 segments: const [
                   ButtonSegment(
                     value: 'section',
-                    label: Text("Par section"),
+                    label: Text("Minerval : section"),
                     icon: Icon(Icons.account_tree),
                   ),
                   ButtonSegment(
                     value: 'classe',
-                    label: Text("Par classe"),
+                    label: Text("Minerval : classe"),
                     icon: Icon(Icons.class_),
+                  ),
+                  ButtonSegment(
+                    value: 'autres',
+                    label: Text("Autres frais"),
+                    icon: Icon(Icons.receipt_long),
                   ),
                 ],
                 selected: {_mode},
@@ -1495,6 +1785,7 @@ class _RapportPersonnaliseDialogState
               const SizedBox(height: 8),
               if (_mode == 'section') ..._lignesSections(),
               if (_mode == 'classe') ..._lignesClasses(),
+              if (_mode == 'autres') ..._lignesAutres(),
               if (_erreur != null) ...[
                 const SizedBox(height: 12),
                 Text(

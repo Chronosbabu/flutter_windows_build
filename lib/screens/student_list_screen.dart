@@ -82,10 +82,38 @@ class _StudentListScreenState extends State<StudentListScreen> {
   // ⚡ Élèves sortis : 'tous', 'presents' ou 'sortis'.
   String filtreStatutSortie = 'tous';
 
-  List<Eleve> _baseEleves() {
+  // ⚡ Filtre par âge : « 5 », « 5-7 », « 5, 6 »… (champ « Âge »).
+  String filtreAgeSaisi = "";
+  final TextEditingController _ageCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ageCtrl.dispose();
+    super.dispose();
+  }
+
+  /// Recherche qui ne contient qu'un âge (« 5 ans », « 5 à 7 ans ») :
+  /// elle sert de filtre d'âge et non de recherche par nom.
+  Set<int>? get _agesDeLaRecherche {
+    final mots = searchQuery.toLowerCase().split(RegExp(r'[\s,;-]+'));
+    if (!mots.contains('an') && !mots.contains('ans')) return null;
+    return AgeUtils.lireFiltreAges(searchQuery);
+  }
+
+  /// Âges demandés (champ « Âge », sinon recherche « 5 ans »), ou null.
+  Set<int>? get _agesFiltres =>
+      AgeUtils.lireFiltreAges(filtreAgeSaisi) ?? _agesDeLaRecherche;
+
+  List<Eleve> _baseEleves({bool ignorerAge = false}) {
     final allEleves = widget.fraisScolaires.currentData.eleves;
-    final q = searchQuery.toLowerCase();
+    final agesRecherche = _agesDeLaRecherche;
+    final ages = ignorerAge ? null : _agesFiltres;
+    final q = agesRecherche != null ? "" : searchQuery.toLowerCase();
     return allEleves.where((eleve) {
+      if (ages != null) {
+        final a = AgeUtils.calculerAge(eleve.dateNaissance);
+        if (a == null || !ages.contains(a)) return false;
+      }
       final matchesSearch = eleve.nom.toLowerCase().contains(q) ||
           eleve.postNom.toLowerCase().contains(q) ||
           eleve.prenom.toLowerCase().contains(q) ||
@@ -183,7 +211,11 @@ class _StudentListScreenState extends State<StudentListScreen> {
       parts.add(
           "Province : ${RegistreEleves.libelleDeCle(all, RegistreEleves.lireProvince, selectedProvinceFilter!)}");
     }
-    if (searchQuery.trim().isNotEmpty) {
+    final ages = _agesFiltres;
+    if (ages != null) {
+      parts.add("Âge : ${AgeUtils.libelleFiltreAges(ages)}");
+    }
+    if (searchQuery.trim().isNotEmpty && _agesDeLaRecherche == null) {
       parts.add("Recherche : ${searchQuery.trim()}");
     }
     if (onlyWithoutInfo) {
@@ -282,15 +314,48 @@ class _StudentListScreenState extends State<StudentListScreen> {
           children: [
             if (promotionMode) _buildPromotionBanner(),
             if (deletionMode) _buildDeletionBanner(),
-            TextField(
-              decoration: const InputDecoration(
-                labelText: "Rechercher par nom, post-nom, ID...",
-                prefixIcon: Icon(Icons.search),
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (value) {
-                setState(() => searchQuery = value);
-              },
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    decoration: const InputDecoration(
+                      labelText: "Rechercher par nom, post-nom, ID... ou « 5 ans »",
+                      prefixIcon: Icon(Icons.search),
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) {
+                      setState(() => searchQuery = value);
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                SizedBox(
+                  width: 170,
+                  child: TextField(
+                    controller: _ageCtrl,
+                    decoration: InputDecoration(
+                      labelText: "Âge (ex. 5 ou 5-7)",
+                      prefixIcon: const Icon(Icons.cake_outlined),
+                      border: const OutlineInputBorder(),
+                      errorText: filtreAgeSaisi.trim().isNotEmpty &&
+                              AgeUtils.lireFiltreAges(filtreAgeSaisi) == null
+                          ? "Ex. : 5, 5-7, 5,6"
+                          : null,
+                      suffixIcon: filtreAgeSaisi.isEmpty
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.clear, size: 18),
+                              tooltip: "Effacer l'âge",
+                              onPressed: () {
+                                _ageCtrl.clear();
+                                setState(() => filtreAgeSaisi = "");
+                              },
+                            ),
+                    ),
+                    onChanged: (v) => setState(() => filtreAgeSaisi = v),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
             Row(
@@ -435,7 +500,9 @@ class _StudentListScreenState extends State<StudentListScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        "Total : ${filteredEleves.length} élève(s)",
+                        _agesFiltres != null
+                            ? "Élèves de ${AgeUtils.libelleFiltreAges(_agesFiltres!)} : ${filteredEleves.length}"
+                            : "Total : ${filteredEleves.length} élève(s)",
                         style: const TextStyle(
                             fontWeight: FontWeight.bold, fontSize: 16),
                       ),
@@ -457,6 +524,8 @@ class _StudentListScreenState extends State<StudentListScreen> {
                   ),
               ],
             ),
+            if (!promotionMode && !deletionMode)
+              _buildBandeauAges(filteredEleves),
             const SizedBox(height: 8),
             Expanded(
               child: filteredEleves.isEmpty
@@ -471,6 +540,56 @@ class _StudentListScreenState extends State<StudentListScreen> {
                 },
               ),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ⚡ Comptage par âge de la liste affichée (sans le filtre d'âge) :
+  // un appui sur un âge filtre la liste sur cet âge.
+  Widget _buildBandeauAges(List<Eleve> filtrees) {
+    final sansFiltreAge =
+        _applyAdvancedFilters(_baseEleves(ignorerAge: true));
+    final stats = RegistreEleves.statistiquesAge(sansFiltreAge);
+    if (stats.isEmpty) return const SizedBox.shrink();
+    final ages = _agesFiltres;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: SizedBox(
+        height: 36,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: [
+            const Padding(
+              padding: EdgeInsets.only(right: 8, top: 8),
+              child: Text("Par âge :",
+                  style: TextStyle(fontWeight: FontWeight.w600)),
+            ),
+            for (final l in stats)
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: l.cle == RegistreEleves.cleVide
+                    ? Chip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text("${l.libelle} : ${l.nombre}",
+                            style: const TextStyle(color: Colors.black54)),
+                      )
+                    : ChoiceChip(
+                        visualDensity: VisualDensity.compact,
+                        label: Text("${l.libelle} : ${l.nombre}"),
+                        selected: ages != null &&
+                            ages.length == 1 &&
+                            'age_${ages.first}' == l.cle,
+                        onSelected: (choisi) {
+                          final age = l.cle.substring(4);
+                          setState(() {
+                            filtreAgeSaisi = choisi ? age : "";
+                            _ageCtrl.text = filtreAgeSaisi;
+                          });
+                        },
+                      ),
+              ),
           ],
         ),
       ),
@@ -1953,26 +2072,35 @@ class _StudentListScreenState extends State<StudentListScreen> {
     }
   }
 
+  // ⚡ Le PDF reprend EXACTEMENT la liste affichée (recherche, section,
+  // classe, âge, élèves sortis, filtres avancés).
   Future<void> _downloadCurrentListAsPdf() async {
-    final String sectionText = selectedSectionFilter ?? "Toutes_Sections";
-    final String classText = selectedClassFilter ?? "Toutes_Classes";
-    final filename =
-        "Liste_Eleves_${sectionText}_${classText}_${DateTime.now().toString().split(' ')[0]}";
-
-    await widget.fraisScolaires.generatePdf(
+    final liste = _filteredEleves();
+    final ages = _agesFiltres;
+    final morceaux = <String>[
+      'Liste_Eleves',
+      if (ages != null) AgeUtils.libelleFiltreAges(ages),
+      selectedSectionFilter ?? 'Toutes_Sections',
+      selectedClassFilter ?? 'Toutes_Classes',
+    ];
+    final filename = morceaux
+        .join('_')
+        .replaceAll(RegExp(r'[^0-9A-Za-zÀ-ÿ_]+'), '_');
+    final result = await RegistreEleves.genererListeSimple(
+      fs: widget.fraisScolaires,
+      eleves: liste,
       filename: filename,
-      reportType: "student_list",
-      sectionFilter: selectedSectionFilter,
-      classFilter: selectedClassFilter,
+      description: _descriptionFiltres(),
     );
-
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-            content: Text("✅ Liste des élèves téléchargée en PDF")),
-      );
-    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(result['success'] == true
+          ? "✅ Liste PDF générée : ${liste.length} élève(s), comme dans la fenêtre."
+          : "Erreur : ${result['error']}"),
+      backgroundColor: result['success'] == true ? null : Colors.red,
+    ));
   }
+
 }
 
 class _DateSlashFormatter extends TextInputFormatter {

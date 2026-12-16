@@ -25,6 +25,7 @@ part 'frais_scolaires_messagerie.dart';
 part 'frais_scolaires_retenues.dart';
 part 'frais_scolaires_doublons.dart';
 part 'frais_scolaires_agents.dart';
+part 'frais_scolaires_caisses.dart';
 const String serverUrl = "https://jsinf.onrender.com";
 
 // ⚡ NOUVEAU — état d'une tranche pour un élève, calculé à partir du cumul
@@ -1629,31 +1630,50 @@ class FraisScolaires {
     return groupes;
   }
 
-  List<Depense> getDepensesForYear([String? year]) {
-    final y = year ?? currentYear;
-    final list = List<Depense>.from(depensesByYear[y] ?? []);
+  // ⚡ NOUVEAU — CAISSES : chaque dépense / entrée appartient à une caisse
+  // (frais principaux, autres frais, argent retenu). Toutes les fonctions
+  // historiques ci-dessous (sans « Caisse » dans le nom) ne voient QUE la
+  // caisse principale : elles donnent exactement les mêmes chiffres
+  // qu'avant (rapports, résumé du promoteur, journal...).
+
+  /// Dépenses d'une caisse pour une année (ordre d'enregistrement).
+  List<Depense> depensesDeCaisse(String caisse, [String? year]) =>
+      (depensesByYear[year ?? currentYear] ?? const <Depense>[])
+          .where((d) => d.caisse == caisse)
+          .toList();
+
+  /// Entrées (actives ET annulées) d'une caisse pour une année.
+  List<Entree> entreesDeCaisse(String caisse, [String? year]) =>
+      (entreesByYear[year ?? currentYear] ?? const <Entree>[])
+          .where((e) => e.caisse == caisse)
+          .toList();
+
+  List<Depense> getDepensesForYear([String? year]) =>
+      getDepensesForYearCaisse(kCaissePrincipale, year);
+
+  /// Dépenses d'une caisse, les plus récentes en premier.
+  List<Depense> getDepensesForYearCaisse(String caisse, [String? year]) {
+    final list = depensesDeCaisse(caisse, year);
     list.sort((a, b) => b.date.compareTo(a.date));
     return list;
   }
 
-  double getTotalDepenses([String? year]) {
-    final y = year ?? currentYear;
-    return (depensesByYear[y] ?? [])
-        .fold(0.0, (sum, d) => sum + d.montant);
-  }
+  double getTotalDepenses([String? year]) =>
+      getTotalDepensesCaisse(kCaissePrincipale, year);
+
+  double getTotalDepensesCaisse(String caisse, [String? year]) =>
+      depensesDeCaisse(caisse, year).fold(0.0, (sum, d) => sum + d.montant);
 
   double getTotalDepensesToday([String? year]) {
-    final y = year ?? currentYear;
     final today = DateTime.now().toString().split(' ')[0];
-    return (depensesByYear[y] ?? [])
+    return depensesDeCaisse(kCaissePrincipale, year)
         .where((d) => d.date.toString().split(' ')[0] == today)
         .fold(0.0, (sum, d) => sum + d.montant);
   }
 
   double getTotalDepensesThisMonth([String? year]) {
-    final y = year ?? currentYear;
     final now = DateTime.now();
-    return (depensesByYear[y] ?? [])
+    return depensesDeCaisse(kCaissePrincipale, year)
         .where((d) {
       final eff = _depenseDateEffective(d);
       return eff.year == now.year && eff.month == now.month;
@@ -1661,12 +1681,14 @@ class FraisScolaires {
         .fold(0.0, (sum, d) => sum + d.montant);
   }
 
-  double getTotalDepensesParPortee(String portee, [String? year]) {
-    final y = year ?? currentYear;
-    return (depensesByYear[y] ?? [])
-        .where((d) => d.portee == portee)
-        .fold(0.0, (sum, d) => sum + d.montant);
-  }
+  double getTotalDepensesParPortee(String portee, [String? year]) =>
+      getTotalDepensesParPorteeCaisse(kCaissePrincipale, portee, year);
+
+  double getTotalDepensesParPorteeCaisse(String caisse, String portee,
+      [String? year]) =>
+      depensesDeCaisse(caisse, year)
+          .where((d) => d.portee == portee)
+          .fold(0.0, (sum, d) => sum + d.montant);
 
   double getSoldeNetActuel([String? year]) {
     final y = year ?? currentYear;
@@ -1745,11 +1767,11 @@ class FraisScolaires {
         String? year,
         String? sectionFilter,
         String? classFilter,
+        String caisse = kCaissePrincipale,
       }) {
-    final y = year ?? currentYear;
     final now = DateTime.now();
     final todayStr = now.toString().split(' ')[0];
-    final list = (depensesByYear[y] ?? []).where((d) {
+    final list = depensesDeCaisse(caisse, year).where((d) {
       bool okPeriode;
       switch (period) {
         case 'today':
@@ -1932,8 +1954,18 @@ class FraisScolaires {
     required String rubrique,
     required String portee,
     List<String> sections = const [],
+    String caisse = kCaissePrincipale,
   }) {
     if (rubrique == kRubriqueAutre || rubrique.trim().isEmpty) return null;
+    // ⚡ NOUVEAU — autres caisses : calcul dédié (frais_scolaires_caisses).
+    if (caisse != kCaissePrincipale) {
+      return soldeDisponibleRubriqueCaisse(
+        caisse: caisse,
+        rubrique: rubrique,
+        portee: portee,
+        sections: sections,
+      );
+    }
     double pct = 0;
     for (final a in config.administrations) {
       if (a.nom.trim() == rubrique.trim()) {
@@ -1941,9 +1973,17 @@ class FraisScolaires {
         break;
       }
     }
-    final collecteSec = getTotalBySection();
+    // ⚡ Montants personnalisés du rapport actifs : l'argent retenu est
+    // séparé (caisse « Argent retenu ») ; la caisse principale ne compte que
+    // les montants du rapport.
+    final bool montantsRapport = rapportPersonnalise.enVigueur;
+    final collecteSec = montantsRapport
+        ? collecteParSectionMontantsRapport('year')
+        : getTotalBySection();
     // ⚡ Les retenues sortent avant les pourcentages.
-    final retenuesSec = retenuesParSection('year');
+    final retenuesSec = montantsRapport
+        ? retenuesParSectionMontantsRapport('year')
+        : retenuesParSection('year');
     double collecte = 0;
     if (portee == kDepenseGlobale) {
       final double brut = collecteSec.values.fold(0.0, (a, b) => a + b);
@@ -1957,7 +1997,7 @@ class FraisScolaires {
     }
 
     double depense = 0;
-    for (final d in (depensesByYear[currentYear] ?? [])) {
+    for (final d in depensesDeCaisse(kCaissePrincipale)) {
       if (d.rubrique.trim() != rubrique.trim()) continue;
       if (portee == kDepenseGlobale) {
         depense += d.montant;
@@ -1972,7 +2012,7 @@ class FraisScolaires {
     // ⚡ NOUVEAU — les entrées actives de cette rubrique augmentent le solde
     // disponible.
     double entree = 0;
-    for (final e in (entreesByYear[currentYear] ?? [])) {
+    for (final e in entreesDeCaisse(kCaissePrincipale)) {
       if (e.annulee || e.rubrique.trim() != rubrique.trim()) continue;
       if (portee == kDepenseGlobale) {
         entree += e.montant;
@@ -1997,6 +2037,7 @@ class FraisScolaires {
     String rubrique = '',
     DateTime? date,
     String? moisImputation,
+    String caisse = kCaissePrincipale,
   }) async {
     final depense = Depense(
       id: 'DEP${DateTime.now().millisecondsSinceEpoch}',
@@ -2009,6 +2050,7 @@ class FraisScolaires {
       classes: portee == kDepenseGlobale ? [] : (classes ?? []),
       rubrique: rubrique.trim(),
       moisImputation: moisImputation,
+      caisse: normaliserCaisse(caisse),
     );
     depensesByYear.putIfAbsent(currentYear, () => []).add(depense);
     await saveData();
@@ -2065,9 +2107,13 @@ class FraisScolaires {
   };
 
   /// Dépenses supprimées, les plus récemment supprimées en premier.
-  List<DepenseSupprimee> getDepensesSupprimees({String? annee}) {
+  List<DepenseSupprimee> getDepensesSupprimees({
+    String? annee,
+    String caisse = kCaissePrincipale,
+  }) {
     final list = depensesSupprimees
-        .where((x) => annee == null || x.annee == annee)
+        .where((x) =>
+    (annee == null || x.annee == annee) && x.depense.caisse == caisse)
         .toList()
       ..sort((a, b) => b.supprimeeLe.compareTo(a.supprimeeLe));
     return list;
@@ -2145,13 +2191,20 @@ class FraisScolaires {
     await saveData();
   }
 
-  Future<void> clearDepensesForYear([String? year]) async {
+  Future<void> clearDepensesForYear([String? year]) =>
+      clearDepensesCaisse(kCaissePrincipale, year);
+
+  /// ⚡ Efface (archive) les dépenses d'UNE caisse seulement : les dépenses
+  /// des autres caisses ne sont jamais touchées.
+  Future<void> clearDepensesCaisse(String caisse, [String? year]) async {
     final y = year ?? currentYear;
     final now = DateTime.now();
-    for (final d in depensesByYear[y] ?? const <Depense>[]) {
+    final list = depensesByYear[y] ?? <Depense>[];
+    for (final d in list.where((d) => d.caisse == caisse)) {
       _archiverDepenseSupprimee(d, y, now);
     }
-    depensesByYear[y] = [];
+    list.removeWhere((d) => d.caisse == caisse);
+    depensesByYear[y] = list;
     await saveData();
   }
 
@@ -2197,40 +2250,40 @@ class FraisScolaires {
     return e.date;
   }
 
-  List<Entree> getEntreesForYear([String? year]) {
-    final y = year ?? currentYear;
-    final list = List<Entree>.from(entreesByYear[y] ?? []);
+  List<Entree> getEntreesForYear([String? year]) =>
+      getEntreesForYearCaisse(kCaissePrincipale, year);
+
+  List<Entree> getEntreesForYearCaisse(String caisse, [String? year]) {
+    final list = entreesDeCaisse(caisse, year);
     list.sort((a, b) => b.date.compareTo(a.date));
     return list;
   }
 
   /// Total des entrées ACTIVES (non annulées) de l'année.
-  double getTotalEntrees([String? year]) {
-    final y = year ?? currentYear;
-    return (entreesByYear[y] ?? [])
-        .where((e) => !e.annulee)
-        .fold(0.0, (sum, e) => sum + e.montant);
-  }
+  double getTotalEntrees([String? year]) =>
+      getTotalEntreesCaisse(kCaissePrincipale, year);
+
+  double getTotalEntreesCaisse(String caisse, [String? year]) =>
+      entreesDeCaisse(caisse, year)
+          .where((e) => !e.annulee)
+          .fold(0.0, (sum, e) => sum + e.montant);
 
   double getTotalEntreesParType(String type, [String? year]) {
-    final y = year ?? currentYear;
-    return (entreesByYear[y] ?? [])
+    return entreesDeCaisse(kCaissePrincipale, year)
         .where((e) => !e.annulee && e.type == type)
         .fold(0.0, (sum, e) => sum + e.montant);
   }
 
   double getTotalEntreesToday([String? year]) {
-    final y = year ?? currentYear;
     final today = DateTime.now().toString().split(' ')[0];
-    return (entreesByYear[y] ?? [])
+    return entreesDeCaisse(kCaissePrincipale, year)
         .where((e) => !e.annulee && e.date.toString().split(' ')[0] == today)
         .fold(0.0, (sum, e) => sum + e.montant);
   }
 
   double getTotalEntreesThisMonth([String? year]) {
-    final y = year ?? currentYear;
     final now = DateTime.now();
-    return (entreesByYear[y] ?? [])
+    return entreesDeCaisse(kCaissePrincipale, year)
         .where((e) {
       if (e.annulee) return false;
       final eff = _entreeDateEffective(e);
@@ -2258,11 +2311,11 @@ class FraisScolaires {
         String? year,
         String? sectionFilter,
         String? classFilter,
+        String caisse = kCaissePrincipale,
       }) {
-    final y = year ?? currentYear;
     final now = DateTime.now();
     final todayStr = now.toString().split(' ')[0];
-    final list = (entreesByYear[y] ?? []).where((e) {
+    final list = entreesDeCaisse(caisse, year).where((e) {
       bool okPeriode;
       switch (period) {
         case 'today':
@@ -2297,7 +2350,9 @@ class FraisScolaires {
     DateTime? date,
     String? moisImputation,
     String? depenseLieeId,
+    String caisse = kCaissePrincipale,
   }) async {
+    final String caisseFinale = normaliserCaisse(caisse);
     if (montant <= 0) {
       return 'Le montant doit être supérieur à zéro.';
     }
@@ -2322,7 +2377,8 @@ class FraisScolaires {
             "reliquat.";
       }
       Depense? origine;
-      for (final d in (depensesByYear[currentYear] ?? [])) {
+      // ⚡ La dépense d'origine doit appartenir à la même caisse.
+      for (final d in depensesDeCaisse(caisseFinale)) {
         if (d.id == depenseLieeId) {
           origine = d;
           break;
@@ -2358,24 +2414,29 @@ class FraisScolaires {
       classes: portee == kDepenseGlobale ? [] : (classes ?? []),
       moisImputation: moisImputation,
       depenseLieeId: depenseLieeFinale,
+      caisse: caisseFinale,
     );
     entreesByYear.putIfAbsent(currentYear, () => []).add(entree);
 
     // ⚡ Journalisation, comme pour les paiements (adminAuditLog). Les champs
     // pensés pour les élèves sont réemployés : eleveId -> id de l'entrée,
     // eleveNomComplet -> description, classe -> portée, mois -> imputation.
-    adminAuditLog.add(AdminAuditLog(
-      id: 'AUD${DateTime.now().millisecondsSinceEpoch}',
-      action: 'entree_ajoutee',
-      eleveId: entree.id,
-      eleveNomComplet:
-      'Entrée : ${entree.typeLabel} — ${entree.rubriqueAffichee} '
-          '(${formatMontant(entree.montant)} FC)',
-      classe: entree.portee,
-      mois: entree.moisImputation ?? '',
-      montantAvant: 0,
-      montantApres: entree.montant,
-    ));
+    // ⚡ La caisse « Argent retenu » est confidentielle (mot de passe du
+    // rapport) : elle n'apparaît pas dans le journal visible de tous.
+    if (caisseFinale != kCaisseRetenue) {
+      adminAuditLog.add(AdminAuditLog(
+        id: 'AUD${DateTime.now().millisecondsSinceEpoch}',
+        action: 'entree_ajoutee',
+        eleveId: entree.id,
+        eleveNomComplet:
+        'Entrée : ${entree.typeLabel} — ${entree.rubriqueAffichee} '
+            '(${formatMontant(entree.montant)} FC)',
+        classe: entree.portee,
+        mois: entree.moisImputation ?? '',
+        montantAvant: 0,
+        montantApres: entree.montant,
+      ));
+    }
 
     await saveData();
     return null;
@@ -2409,18 +2470,20 @@ class FraisScolaires {
     entree.dateAnnulation = DateTime.now();
     entree.motifAnnulation = motif.trim();
 
-    adminAuditLog.add(AdminAuditLog(
-      id: 'AUD${DateTime.now().millisecondsSinceEpoch}',
-      action: 'entree_annulee',
-      eleveId: entree.id,
-      eleveNomComplet:
-      'Entrée : ${entree.typeLabel} — ${entree.rubriqueAffichee} '
-          '(motif : ${motif.trim()})',
-      classe: entree.portee,
-      mois: entree.moisImputation ?? '',
-      montantAvant: entree.montant,
-      montantApres: 0,
-    ));
+    if (entree.caisse != kCaisseRetenue) {
+      adminAuditLog.add(AdminAuditLog(
+        id: 'AUD${DateTime.now().millisecondsSinceEpoch}',
+        action: 'entree_annulee',
+        eleveId: entree.id,
+        eleveNomComplet:
+        'Entrée : ${entree.typeLabel} — ${entree.rubriqueAffichee} '
+            '(motif : ${motif.trim()})',
+        classe: entree.portee,
+        mois: entree.moisImputation ?? '',
+        montantAvant: entree.montant,
+        montantApres: 0,
+      ));
+    }
 
     await saveData();
     return null;
@@ -3899,6 +3962,27 @@ class FraisScolaires {
 
   RepartitionDetail getRepartitionForOptionPeriod(
       String option, String period) {
+    // ⚡ Montants personnalisés du rapport actifs : la caisse principale de
+    // la fenêtre Répartition compte les montants du rapport (l'argent retenu
+    // est dans sa propre caisse). Inactifs : calcul d'origine inchangé.
+    if (rapportPersonnalise.enVigueur) {
+      final List<Eleve> source = period == 'year'
+          ? getStudentsBySection(option)
+          : tousElevesCaisse.where((e) => e.section == option).toList();
+      double totalRap = 0;
+      double retenuesRap = 0;
+      for (final e in source) {
+        totalRap += _versMontantRapportEleve(
+            e, _getStudentAmountForPeriod(e, period));
+        retenuesRap += _versMontantRapportEleve(e, retenueEleve(e, period));
+      }
+      return RepartitionDetail(
+        label: option,
+        total: totalRap,
+        retenues: retenuesRap,
+        parAdministration: calculateAdminDistribution(totalRap - retenuesRap),
+      );
+    }
     double total;
     switch (period) {
       case 'today':
@@ -3962,10 +4046,12 @@ class FraisScolaires {
     final Map<String, double> retenuesByLabel = {};
     for (var e in students) {
       final label = _sousSectionLabelFor(e);
-      final montant = _getStudentAmountForPeriod(e, period);
+      // ⚡ Montants du rapport si la fonction est active (sinon inchangé).
+      final montant =
+      _versMontantRapportEleve(e, _getStudentAmountForPeriod(e, period));
       totalsByLabel[label] = (totalsByLabel[label] ?? 0) + montant;
-      retenuesByLabel[label] =
-          (retenuesByLabel[label] ?? 0) + retenueEleve(e, period);
+      retenuesByLabel[label] = (retenuesByLabel[label] ?? 0) +
+          _versMontantRapportEleve(e, retenueEleve(e, period));
     }
     final details = totalsByLabel.entries.map((entry) {
       final double ret = retenuesByLabel[entry.key] ?? 0.0;
@@ -4010,9 +4096,10 @@ class FraisScolaires {
     if (classe != null) {
       students = students.where((e) => e.classe == classe).toList();
     }
+    // ⚡ Montants du rapport si la fonction est active (sinon inchangé).
     return months
-        .map((m) =>
-        students.fold<double>(0.0, (sum, e) => sum + (e.paid[m] ?? 0)))
+        .map((m) => students.fold<double>(
+        0.0, (sum, e) => sum + _versMontantRapportEleve(e, e.paid[m] ?? 0)))
         .toList();
   }
 

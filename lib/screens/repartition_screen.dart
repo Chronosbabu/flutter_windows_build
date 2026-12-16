@@ -8,10 +8,22 @@ import '../app_state.dart';
 import '../models.dart';
 import 'journal_caisse_screen.dart';
 import 'depenses_rubrique_mois_screen.dart';
+import 'caisse_vues_screen.dart';
+import 'mot_de_passe_rapport.dart';
 
 class RepartitionScreen extends StatefulWidget {
   final FraisScolaires fraisScolaires;
-  const RepartitionScreen({super.key, required this.fraisScolaires});
+  // ⚡ NOUVEAU — caisse affichée à l'ouverture (frais principaux par défaut)
+  // et accès déjà accordé à la caisse « Argent retenu » (ouverture depuis la
+  // fenêtre cachée du rapport, après le mot de passe).
+  final String caisseInitiale;
+  final bool argentRetenuDeverrouille;
+  const RepartitionScreen({
+    super.key,
+    required this.fraisScolaires,
+    this.caisseInitiale = kCaissePrincipale,
+    this.argentRetenuDeverrouille = false,
+  });
 
   @override
   State<RepartitionScreen> createState() => _RepartitionScreenState();
@@ -21,6 +33,99 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
   FraisScolaires get fraisScolaires => widget.fraisScolaires;
 
   String _periodeGlobale = 'year';
+
+  // ⚡ NOUVEAU — caisse choisie : frais principaux, autres frais ou argent
+  // retenu (ce dernier demande le mot de passe du rapport une fois).
+  late String _caisse;
+  late bool _retenuDeverrouille;
+
+  bool get _principale => _caisse == kCaissePrincipale;
+  String get _nomCaisse => libelleCaisse(_caisse);
+
+  @override
+  void initState() {
+    super.initState();
+    _retenuDeverrouille = widget.argentRetenuDeverrouille;
+    _caisse = (widget.caisseInitiale == kCaisseRetenue && !_retenuDeverrouille)
+        ? kCaissePrincipale
+        : widget.caisseInitiale;
+    rapportPersonnalise.charger().then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _choisirCaisse(String caisse) async {
+    if (caisse == _caisse) return;
+    if (caisse == kCaisseRetenue && !_retenuDeverrouille) {
+      final ok = await demanderMotDePasseRapport(context);
+      if (!ok || !mounted) return;
+      _retenuDeverrouille = true;
+    }
+    setState(() => _caisse = caisse);
+  }
+
+  Widget _selecteurCaisse() {
+    return Card(
+      color: Colors.blueGrey.shade50,
+      child: Padding(
+        padding: const EdgeInsets.all(10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text("Caisse à afficher",
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<String>(
+                showSelectedIcon: false,
+                segments: [
+                  const ButtonSegment(
+                    value: kCaissePrincipale,
+                    label: Text("Frais principaux",
+                        style: TextStyle(fontSize: 12)),
+                    icon: Icon(Icons.school, size: 18),
+                  ),
+                  const ButtonSegment(
+                    value: kCaisseAutresFrais,
+                    label: Text("Autres frais", style: TextStyle(fontSize: 12)),
+                    icon: Icon(Icons.receipt_long, size: 18),
+                  ),
+                  ButtonSegment(
+                    value: kCaisseRetenue,
+                    label: const Text("Argent retenu",
+                        style: TextStyle(fontSize: 12)),
+                    icon: Icon(
+                        _retenuDeverrouille ? Icons.lock_open : Icons.lock,
+                        size: 18),
+                  ),
+                ],
+                selected: {_caisse},
+                onSelectionChanged: (sel) => _choisirCaisse(sel.first),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              _caisse == kCaisseAutresFrais
+                  ? "Argent des autres frais (Frais de l'État...) : ses "
+                  "dépenses, entrées, historiques, preuves et rapports, "
+                  "séparés du minerval."
+                  : _caisse == kCaisseRetenue
+                  ? "Argent retenu = montant payé − montant affiché sur "
+                  "le rapport (fenêtre cachée du rapport PDF). Il a ses "
+                  "propres dépenses, entrées et rapports."
+                  : (rapportPersonnalise.enVigueur
+                  ? "Frais principaux (minerval), comptés avec les "
+                  "montants du rapport : l'argent retenu est dans la "
+                  "caisse « Argent retenu »."
+                  : "Frais principaux (minerval)."),
+              style: const TextStyle(fontSize: 11, color: Colors.black54),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<bool> _verifyBackupPassword() async {
     final appState = Provider.of<AppState>(context, listen: false);
@@ -125,8 +230,10 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
         fraisScolaires.schoolMonthNameForDate(DateTime.now());
     bool moisImputationModifieManuellement = false;
 
+    final String caisse = _caisse;
     final sectionsDisponibles = fraisScolaires.config.sections;
-    final rubriquesDisponibles = fraisScolaires.getRubriquesDisponibles();
+    final rubriquesDisponibles =
+    fraisScolaires.getRubriquesDisponiblesCaisse(caisse);
 
     List<String> sectionsChoisies() {
       if (portee == kDepenseIndependante) {
@@ -156,6 +263,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
         rubrique: r,
         portee: portee,
         sections: secs,
+        caisse: caisse,
       );
     }
 
@@ -171,11 +279,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
             final int numeroDate = portee == kDepenseGlobale ? 4 : 5;
 
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.money_off, color: Colors.red),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Nouvelle Dépense")),
+                  const Icon(Icons.money_off, color: Colors.red),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(caisse == kCaissePrincipale
+                          ? "Nouvelle Dépense"
+                          : "Nouvelle Dépense — ${libelleCaisse(caisse)}")),
                 ],
               ),
               content: SizedBox(
@@ -341,14 +452,21 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                             .toList(),
                         onChanged: (v) => setDialogState(() => rubrique = v),
                       ),
-                      if (fraisScolaires.config.administrations.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 4),
+                      if (rubriquesDisponibles.length <= 1)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
                           child: Text(
-                            "Aucune administration configurée dans les "
-                                "Paramètres : seule la rubrique « Autre » est "
-                                "disponible.",
-                            style: TextStyle(
+                            caisse == kCaisseAutresFrais
+                                ? "Aucun autre frais configuré : seule la "
+                                "rubrique « Autre » est disponible."
+                                : caisse == kCaisseRetenue
+                                ? "Aucun montant personnalisé actif "
+                                "(fenêtre cachée du rapport) : seule la "
+                                "rubrique « Autre » est disponible."
+                                : "Aucune administration configurée dans "
+                                "les Paramètres : seule la rubrique "
+                                "« Autre » est disponible.",
+                            style: const TextStyle(
                                 fontSize: 11, color: Colors.orange),
                           ),
                         ),
@@ -628,6 +746,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       rubrique: r,
                       date: dateSelectionnee,
                       moisImputation: moisImputation,
+                      caisse: caisse,
                     );
 
                     if (dialogContext.mounted) Navigator.pop(dialogContext);
@@ -849,8 +968,9 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
         ),
         content: Text(
           "Cette action va supprimer DÉFINITIVEMENT les $count dépense(s) "
-              "enregistrées pour l'année ${fraisScolaires.currentYear} "
-              "(tous types confondus).\n\n"
+              "de la caisse « $_nomCaisse » enregistrées pour l'année "
+              "${fraisScolaires.currentYear} (tous types confondus). Les "
+              "dépenses des autres caisses ne sont pas touchées.\n\n"
               "Cette action est irréversible. Voulez-vous continuer ?",
         ),
         actions: [
@@ -869,7 +989,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     );
     if (confirm != true) return false;
     if (!await _verifyBackupPassword()) return false;
-    await fraisScolaires.clearDepensesForYear();
+    await fraisScolaires.clearDepensesCaisse(_caisse);
     return true;
   }
 
@@ -882,7 +1002,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
-            final toutes = fraisScolaires.getDepensesSupprimees();
+            final toutes =
+            fraisScolaires.getDepensesSupprimees(caisse: _caisse);
             final annees = toutes.map((x) => x.annee).toSet().toList()..sort();
             if (!annees.contains(fraisScolaires.currentYear)) {
               annees.add(fraisScolaires.currentYear);
@@ -894,11 +1015,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
             liste.fold(0.0, (sum, x) => sum + x.depense.montant);
 
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.restore_from_trash, color: Colors.brown),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Dépenses supprimées")),
+                  const Icon(Icons.restore_from_trash, color: Colors.brown),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(_principale
+                          ? "Dépenses supprimées"
+                          : "Dépenses supprimées — $_nomCaisse")),
                 ],
               ),
               content: SizedBox(
@@ -1078,26 +1202,22 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                     Colors.red.shade700,
                         () => basculer(_openHistoriqueDialog)),
               chip(Icons.fact_check, "Preuves de paiement",
-                  Colors.deepPurple,
-                      () => ouvrir(_PreuvesPaiementScreen(
-                      fraisScolaires: fraisScolaires))),
+                  Colors.deepPurple, () => ouvrir(_pagePreuves())),
               chip(Icons.point_of_sale, "Journal de caisse",
-                  Colors.deepPurple,
-                      () => ouvrir(JournalCaisseScreen(
-                      fraisScolaires: fraisScolaires))),
+                  Colors.deepPurple, () => ouvrir(_pageJournal())),
               chip(Icons.account_tree, "Autres répartitions", Colors.indigo,
-                      () => ouvrir(_AutresRepartitionsScreen(
-                      fraisScolaires: fraisScolaires))),
+                      () => ouvrir(_pageAutresRepartitions())),
               chip(Icons.calendar_view_month, "Dépenses par rubrique/mois",
                   Colors.orange.shade800,
                       () => ouvrir(DepensesRubriqueMoisScreen(
-                      fraisScolaires: fraisScolaires))),
+                      fraisScolaires: fraisScolaires, caisse: _caisse))),
               chip(Icons.picture_as_pdf, "Rapport des dépenses",
                   Colors.red.shade700, _openRapportDepensesDialog),
               chip(Icons.show_chart, "Courbe d'évolution",
-                  Colors.teal.shade700,
-                      () => ouvrir(
-                      _EvolutionScreen(fraisScolaires: fraisScolaires))),
+                  Colors.teal.shade700, () => ouvrir(_pageEvolution())),
+              if (_caisse == kCaisseRetenue)
+                chip(Icons.savings, "Rapport de l'argent retenu",
+                    Colors.deepOrange.shade800, _openRapportArgentRetenuDialog),
             ],
           ),
         ),
@@ -1113,7 +1233,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
-            final toutes = fraisScolaires.getDepensesForYear();
+            final toutes = fraisScolaires.getDepensesForYearCaisse(_caisse);
             final depenses = filtre == 'all'
                 ? toutes
                 : toutes.where((d) => d.portee == filtre).toList();
@@ -1130,11 +1250,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
             }
 
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.history, color: Colors.indigo),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Historique des Dépenses")),
+                  const Icon(Icons.history, color: Colors.indigo),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(_principale
+                          ? "Historique des Dépenses"
+                          : "Historique des Dépenses — $_nomCaisse")),
                 ],
               ),
               content: SizedBox(
@@ -1278,7 +1401,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       color: Colors.brown),
                   label: Text(
                     "Dépenses supprimées "
-                        "(${fraisScolaires.getDepensesSupprimees().length})",
+                        "(${fraisScolaires.getDepensesSupprimees(caisse: _caisse).length})",
                     style: const TextStyle(color: Colors.brown),
                   ),
                   onPressed: _openDepensesSupprimeesDialog,
@@ -1326,11 +1449,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.picture_as_pdf, color: Colors.red),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Rapport des Dépenses")),
+                  const Icon(Icons.picture_as_pdf, color: Colors.red),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(_principale
+                          ? "Rapport des Dépenses"
+                          : "Rapport des Dépenses — $_nomCaisse")),
                 ],
               ),
               content: SizedBox(
@@ -1424,6 +1550,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                           border: OutlineInputBorder(),
                         ),
                       ),
+                      if (_principale) ...[
                       const SizedBox(height: 14),
                       const Text("4. Élèves ayant payé",
                           style: TextStyle(
@@ -1442,6 +1569,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                                 "les élèves en exception qui ne paient "
                                 "rien)."),
                       ),
+                      ],
                     ],
                   ),
                 ),
@@ -1478,8 +1606,12 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                     DateTime.now().toString().split(' ')[0];
                     final String suffixeMois =
                     periode == 'month' ? "_$moisChoisi" : "";
+                    final String prefixeCaisse = _caisse ==
+                        kCaisseAutresFrais
+                        ? "AutresFrais_"
+                        : (_caisse == kCaisseRetenue ? "ArgentRetenu_" : "");
                     final filename =
-                        "Rapport_Depenses_$periode$suffixeMois"
+                        "Rapport_Depenses_$prefixeCaisse$periode$suffixeMois"
                         "_$dateJour";
 
                     final result =
@@ -1490,6 +1622,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       sectionFilter: sectionChoisie,
                       city: city.isEmpty ? null : city,
                       inclureEffectifPayes: inclureEffectifPayes,
+                      caisse: _caisse,
                     );
 
                     if (!dialogContext.mounted) return;
@@ -1579,8 +1712,11 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     String? depenseLieeId;
 
     final sectionsDisponibles = fraisScolaires.config.sections;
-    final rubriquesDisponibles = fraisScolaires.getRubriquesDisponibles();
-    final depensesDisponibles = fraisScolaires.getDepensesForYear();
+    final String caisse = _caisse;
+    final rubriquesDisponibles =
+    fraisScolaires.getRubriquesDisponiblesCaisse(caisse);
+    final depensesDisponibles =
+    fraisScolaires.getDepensesForYearCaisse(caisse);
 
     List<String> sectionsChoisies() {
       if (portee == kDepenseIndependante) {
@@ -1613,11 +1749,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                 : null;
 
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.add_circle, color: Colors.green),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Entrer de l'argent")),
+                  const Icon(Icons.add_circle, color: Colors.green),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(caisse == kCaissePrincipale
+                          ? "Entrer de l'argent"
+                          : "Entrer de l'argent — ${libelleCaisse(caisse)}")),
                 ],
               ),
               content: SizedBox(
@@ -2025,6 +2164,7 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                       date: dateSelectionnee,
                       moisImputation: moisImputation,
                       depenseLieeId: depenseLieeId,
+                      caisse: caisse,
                     );
 
                     if (messageErreur != null) {
@@ -2124,7 +2264,8 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
       builder: (dialogContext) {
         return StatefulBuilder(
           builder: (dialogContext, setDialogState) {
-            final toutes = fraisScolaires.getEntreesForPeriod(filtrePeriode);
+            final toutes = fraisScolaires.getEntreesForPeriod(filtrePeriode,
+                caisse: _caisse);
             final rubriquesPresentes = toutes
                 .map((e) => e.rubriqueAffichee)
                 .toSet()
@@ -2150,11 +2291,14 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
             }
 
             return AlertDialog(
-              title: const Row(
+              title: Row(
                 children: [
-                  Icon(Icons.history, color: Colors.green),
-                  SizedBox(width: 8),
-                  Expanded(child: Text("Historique des Entrées")),
+                  const Icon(Icons.history, color: Colors.green),
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Text(_principale
+                          ? "Historique des Entrées"
+                          : "Historique des Entrées — $_nomCaisse")),
                 ],
               ),
               content: SizedBox(
@@ -2304,56 +2448,202 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
     });
   }
 
-  void _openAutresRepartitions() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) =>
-            _AutresRepartitionsScreen(fraisScolaires: fraisScolaires),
-      ),
-    );
-  }
+  // ⚡ NOUVEAU — pages propres à chaque caisse : la caisse principale garde
+  // ses écrans d'origine ; les caisses « Autres frais » et « Argent retenu »
+  // ont leurs équivalents (caisse_vues_screen.dart).
+  Widget _pageAutresRepartitions() => _principale
+      ? _AutresRepartitionsScreen(fraisScolaires: fraisScolaires)
+      : RepartitionCaisseSectionsScreen(
+      fraisScolaires: fraisScolaires, caisse: _caisse);
 
-  void _openEvolution() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => _EvolutionScreen(fraisScolaires: fraisScolaires),
-      ),
-    );
-  }
+  Widget _pageEvolution() => _principale
+      ? _EvolutionScreen(fraisScolaires: fraisScolaires)
+      : EvolutionCaisseScreen(fraisScolaires: fraisScolaires, caisse: _caisse);
 
-  // ⚡ NOUVEAU — journal de caisse : l'argent reçu jour par jour, à comparer
-  // avec l'argent compté à la main.
-  void _openJournalCaisse() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => JournalCaisseScreen(fraisScolaires: fraisScolaires),
-      ),
-    );
-  }
+  Widget _pageJournal() => _principale
+      ? JournalCaisseScreen(fraisScolaires: fraisScolaires)
+      : MouvementsCaisseScreen(
+      fraisScolaires: fraisScolaires, caisse: _caisse, parJour: true);
 
-  // ⚡ NOUVEAU — argent déjà dépensé par rubrique et par mois.
-  void _openDepensesRubriqueMois() {
+  Widget _pagePreuves() => _principale
+      ? _PreuvesPaiementScreen(fraisScolaires: fraisScolaires)
+      : MouvementsCaisseScreen(
+      fraisScolaires: fraisScolaires, caisse: _caisse, parJour: false);
+
+  void _ouvrirPage(Widget page) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) =>
-            DepensesRubriqueMoisScreen(fraisScolaires: fraisScolaires),
-      ),
+      MaterialPageRoute(builder: (_) => page),
     ).then((_) {
       if (mounted) setState(() {});
     });
   }
 
-  void _openPreuves() {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => _PreuvesPaiementScreen(fraisScolaires: fraisScolaires),
+  void _openAutresRepartitions() => _ouvrirPage(_pageAutresRepartitions());
+
+  void _openEvolution() => _ouvrirPage(_pageEvolution());
+
+  // ⚡ NOUVEAU — journal de caisse : l'argent reçu jour par jour, à comparer
+  // avec l'argent compté à la main.
+  void _openJournalCaisse() => _ouvrirPage(_pageJournal());
+
+  // ⚡ NOUVEAU — argent déjà dépensé par rubrique et par mois.
+  void _openDepensesRubriqueMois() => _ouvrirPage(DepensesRubriqueMoisScreen(
+      fraisScolaires: fraisScolaires, caisse: _caisse));
+
+  void _openPreuves() => _ouvrirPage(_pagePreuves());
+
+  // ⚡ NOUVEAU — rapport PDF de l'argent retenu (payé / rapport / retenu par
+  // source, section et classe, puis dépenses et reste).
+  Future<void> _openRapportArgentRetenuDialog() async {
+    String periode = 'year';
+    String moisChoisi =
+        fraisScolaires.currentSchoolMonthName ?? fraisScolaires.months.first;
+    if (!fraisScolaires.months.contains(moisChoisi)) {
+      moisChoisi = fraisScolaires.months.first;
+    }
+    final cityController = TextEditingController(
+        text: fraisScolaires.lastReportCity ?? 'Lubumbashi');
+    bool generating = false;
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.savings, color: Colors.deepOrange),
+              SizedBox(width: 8),
+              Expanded(child: Text("Rapport de l'argent retenu")),
+            ],
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    "Montant payé réellement, montant affiché sur les "
+                        "rapports et argent retenu, par origine (minerval, "
+                        "autres frais), section et classe ; puis les "
+                        "dépenses de l'argent retenu et le reste.",
+                    style: TextStyle(fontSize: 12, color: Colors.black54),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text("1. Période",
+                      style:
+                      TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 6),
+                  Wrap(spacing: 6, runSpacing: 6, children: [
+                    ChoiceChip(
+                      label: const Text("Aujourd'hui"),
+                      selected: periode == 'today',
+                      onSelected: (_) =>
+                          setDialogState(() => periode = 'today'),
+                    ),
+                    ChoiceChip(
+                      label: const Text("Un mois"),
+                      selected: periode == 'month',
+                      onSelected: (_) =>
+                          setDialogState(() => periode = 'month'),
+                    ),
+                    ChoiceChip(
+                      label: const Text("Toute l'année"),
+                      selected: periode == 'year',
+                      onSelected: (_) => setDialogState(() => periode = 'year'),
+                    ),
+                  ]),
+                  if (periode == 'month') ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      initialValue: moisChoisi,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: "Mois scolaire",
+                        border: OutlineInputBorder(),
+                      ),
+                      items: fraisScolaires.months
+                          .map((m) =>
+                          DropdownMenuItem(value: m, child: Text(m)))
+                          .toList(),
+                      onChanged: (v) {
+                        if (v != null) setDialogState(() => moisChoisi = v);
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  const Text("2. Ville (« Fait à ... »)",
+                      style:
+                      TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: cityController,
+                    decoration: const InputDecoration(
+                      labelText: "Ville",
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed:
+              generating ? null : () => Navigator.pop(dialogContext),
+              child: const Text("Annuler"),
+            ),
+            ElevatedButton.icon(
+              icon: generating
+                  ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white))
+                  : const Icon(Icons.picture_as_pdf),
+              label: Text(generating ? "Génération..." : "Générer"),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.deepOrange,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: generating
+                  ? null
+                  : () async {
+                setDialogState(() => generating = true);
+                final city = cityController.text.trim();
+                await fraisScolaires.setLastReportCity(city);
+                final String dateJour =
+                DateTime.now().toString().split(' ')[0];
+                final String suffixeMois =
+                periode == 'month' ? "_$moisChoisi" : "";
+                final result = await fraisScolaires.generateArgentRetenuPdf(
+                  filename:
+                  "Rapport_ArgentRetenu_$periode${suffixeMois}_$dateJour",
+                  period: periode,
+                  mois: periode == 'month' ? moisChoisi : null,
+                  city: city.isEmpty ? null : city,
+                );
+                if (!dialogContext.mounted) return;
+                Navigator.pop(dialogContext);
+                if (!mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content: Text(result['success'] == true
+                      ? "✅ Rapport de l'argent retenu généré : "
+                      "${result['path']}"
+                      : "❌ ${result['error'] ?? 'Échec'}"),
+                  backgroundColor: result['success'] == true
+                      ? Colors.green
+                      : Colors.red,
+                ));
+              },
+            ),
+          ],
+        ),
       ),
     );
+    cityController.dispose();
   }
 
   String _labelPeriode(String periode) {
@@ -2433,54 +2723,96 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final totalCollecte = fraisScolaires.getYearTotalCollected();
-    final totalsByClass = fraisScolaires.getTotalByClass();
-    final depenses = fraisScolaires.getDepensesForYear();
-    final totalDepenses = fraisScolaires.getTotalDepenses();
-    final totalEntrees = fraisScolaires.getTotalEntrees();
+    // ⚡ Tous les chiffres de la page viennent de la caisse choisie.
+    final String caisse = _caisse;
+    final totalCollecte = fraisScolaires.totalCollecteCaisse(caisse);
+    final totalsByClass = fraisScolaires.totalParClasseCaisse(caisse);
+    final depenses = fraisScolaires.getDepensesForYearCaisse(caisse);
+    final totalDepenses = fraisScolaires.getTotalDepensesCaisse(caisse);
+    final totalEntrees = fraisScolaires.getTotalEntreesCaisse(caisse);
     final soldeNet = totalCollecte - totalDepenses + totalEntrees;
     final depensesApercu = depenses.take(3).toList();
 
-    final double depGlobales =
-    fraisScolaires.getTotalDepensesParPortee(kDepenseGlobale);
-    final double depIndep =
-    fraisScolaires.getTotalDepensesParPortee(kDepenseIndependante);
-    final double depMixtes =
-    fraisScolaires.getTotalDepensesParPortee(kDepenseMixte);
+    final double depGlobales = fraisScolaires
+        .getTotalDepensesParPorteeCaisse(caisse, kDepenseGlobale);
+    final double depIndep = fraisScolaires
+        .getTotalDepensesParPorteeCaisse(caisse, kDepenseIndependante);
+    final double depMixtes = fraisScolaires
+        .getTotalDepensesParPorteeCaisse(caisse, kDepenseMixte);
 
-    final stats = fraisScolaires.computeDepensesStats(_periodeGlobale);
+    final stats =
+    fraisScolaires.computeDepensesStatsCaisse(caisse, _periodeGlobale);
     final double collectePeriode = stats.totalCollecte;
     final double depensesPeriode = stats.totalDepenses;
     final double soldeNetPeriode = stats.reste;
 
-    final nomsAdmins = fraisScolaires.config.administrations
+    final List<RubriqueCaisse> rubriquesCaisse = _principale
+        ? const []
+        : fraisScolaires.rubriquesCaisse(caisse);
+    final nomsAdmins = _principale
+        ? fraisScolaires.config.administrations
         .map((a) => a.nom.trim())
-        .toSet();
+        .toSet()
+        : rubriquesCaisse.map((r) => r.nom).toSet();
     final rubriquesHorsAdmin = stats.rubriques
         .where((r) =>
     !nomsAdmins.contains(r.rubrique) &&
         (r.total != 0 || r.totalEntrees != 0))
         .toList();
 
+    final String titreTotal = caisse == kCaisseAutresFrais
+        ? "Total des Autres Frais collectés (Cette Année)"
+        : caisse == kCaisseRetenue
+        ? "Argent retenu (Cette Année)"
+        : "Total Collecté Global (Cette Année)";
+
     return Scaffold(
-      appBar: AppBar(title: const Text("Répartition par Administration")),
+      appBar: AppBar(
+          title: Text(_principale
+              ? "Répartition par Administration"
+              : "Répartition — $_nomCaisse")),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            _selecteurCaisse(),
+            const SizedBox(height: 8),
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text("Total Collecté Global (Cette Année)",
-                        style: TextStyle(
+                    Text(titreTotal,
+                        style: const TextStyle(
                             fontSize: 18, fontWeight: FontWeight.bold)),
                     Text("${totalCollecte.toStringAsFixed(0)} FC",
                         style: const TextStyle(
                             fontSize: 24, color: Colors.green)),
+                    if (caisse == kCaisseRetenue &&
+                        !rapportPersonnalise.unMontantEnVigueur)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: Text(
+                          "Aucun montant personnalisé n'est actif (fenêtre "
+                              "cachée du rapport PDF) : aucun argent n'est "
+                              "retenu pour le moment.",
+                          style:
+                          TextStyle(fontSize: 12, color: Colors.orange),
+                        ),
+                      ),
+                    if (caisse == kCaissePrincipale &&
+                        rapportPersonnalise.enVigueur)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: Text(
+                          "Montants du rapport (l'argent retenu est compté "
+                              "à part).",
+                          style:
+                          TextStyle(fontSize: 12, color: Colors.black54),
+                        ),
+                      ),
                     if (totalDepenses > 0 || totalEntrees > 0) ...[
                       const Divider(height: 24),
                       if (totalDepenses > 0)
@@ -2602,6 +2934,22 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
                 ),
               ),
             ),
+            if (caisse == kCaisseRetenue) ...[
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: _openRapportArgentRetenuDialog,
+                  icon: const Icon(Icons.savings),
+                  label: const Text("Rapport de l'argent retenu (PDF)"),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    backgroundColor: Colors.deepOrange,
+                    foregroundColor: Colors.white,
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             // ⚡ NOUVEAU — dépenses par rubrique et par mois
             SizedBox(
@@ -2623,7 +2971,9 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
               child: OutlinedButton.icon(
                 onPressed: _openAutresRepartitions,
                 icon: const Icon(Icons.account_tree),
-                label: const Text("Autres Répartitions (par Section)"),
+                label: Text(_principale
+                    ? "Autres Répartitions (par Section)"
+                    : "Répartitions par Section"),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   foregroundColor: Colors.indigo,
@@ -2652,8 +3002,9 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
               child: ElevatedButton.icon(
                 onPressed: _openJournalCaisse,
                 icon: const Icon(Icons.point_of_sale),
-                label: const Text(
-                    "Journal de Caisse (argent reçu jour par jour)"),
+                label: Text(caisse == kCaisseRetenue
+                    ? "Journal (argent retenu jour par jour)"
+                    : "Journal de Caisse (argent reçu jour par jour)"),
                 style: ElevatedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(vertical: 12),
                   backgroundColor: Colors.deepPurple,
@@ -2738,22 +3089,40 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
               const Divider(),
             ],
 
-            const Text("Montant par Classe (Cette Année)",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text(
+                caisse == kCaisseRetenue
+                    ? "Argent retenu par Classe (Cette Année)"
+                    : "Montant par Classe (Cette Année)",
+                style: const TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.bold)),
             ...totalsByClass.entries.map((entry) => ListTile(
               title: Text(entry.key),
               trailing: Text("${entry.value.toStringAsFixed(0)} FC"),
             )),
             const Divider(),
 
-            const Text("Répartition Globale aux Administrations",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Text(
+                _principale
+                    ? "Répartition Globale aux Administrations"
+                    : "Répartition par Rubrique — $_nomCaisse",
+                style: const TextStyle(
+                    fontSize: 18, fontWeight: FontWeight.bold)),
             const SizedBox(height: 4),
-            const Text(
-              "Ce que chaque administration (enseignants, gestionnaire, "
-                  "etc.) a accumulé pour TOUTE L'ÉCOLE sur la période choisie, "
-                  "après déduction des dépenses sorties de sa rubrique.",
-              style: TextStyle(fontSize: 12, color: Colors.black54),
+            Text(
+              caisse == kCaisseAutresFrais
+                  ? "Ce que chaque rubrique des autres frais (administrations "
+                  "du type qui les possède, puis chaque autre type de frais) "
+                  "a accumulé pour TOUTE L'ÉCOLE sur la période choisie, "
+                  "après déduction des dépenses sorties de sa rubrique."
+                  : caisse == kCaisseRetenue
+                  ? "L'argent retenu de chaque origine (minerval, autres "
+                  "frais) sur la période choisie, après déduction des "
+                  "dépenses sorties de sa rubrique."
+                  : "Ce que chaque administration (enseignants, gestionnaire, "
+                  "etc.) a accumulé pour TOUTE L'ÉCOLE sur la période "
+                  "choisie, après déduction des dépenses sorties de sa "
+                  "rubrique.",
+              style: const TextStyle(fontSize: 12, color: Colors.black54),
             ),
             const SizedBox(height: 10),
             _periodeChips(
@@ -2802,7 +3171,43 @@ class _RepartitionScreenState extends State<RepartitionScreen> {
               ),
             ),
             const SizedBox(height: 10),
-            if (fraisScolaires.config.administrations.isEmpty)
+            if (!_principale)
+              if (rubriquesCaisse.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(
+                    caisse == kCaisseAutresFrais
+                        ? "Aucun autre frais configuré."
+                        : "Aucun montant personnalisé actif.",
+                    style: const TextStyle(color: Colors.grey),
+                  ),
+                )
+              else
+                ...rubriquesCaisse.map((rc) {
+                  final r = stats.rubriqueParNom(rc.nom);
+                  final double collecte = r?.collecte ?? 0;
+                  final double depense = r?.total ?? 0;
+                  final double entree = r?.totalEntrees ?? 0;
+                  final double reste = collecte - depense + entree;
+                  return ListTile(
+                    title: Text(rc.nom),
+                    subtitle: Text(
+                      "${rc.pourcentage < 100 ? '${rc.pourcentage}% • ' : ''}"
+                          "Part : ${formatMontant(collecte)} FC"
+                          "${depense > 0 ? ' • Dépenses : -${formatMontant(depense)} FC' : ''}"
+                          "${entree > 0 ? ' • Entrées : +${formatMontant(entree)} FC' : ''}",
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    trailing: Text(
+                      "${formatMontant(reste)} FC",
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: reste >= 0 ? Colors.black87 : Colors.red,
+                      ),
+                    ),
+                  );
+                })
+            else if (fraisScolaires.config.administrations.isEmpty)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 8),
                 child: Text(

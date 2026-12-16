@@ -32,6 +32,70 @@ class AgeUtils {
     return age;
   }
 
+  /// Lit un filtre d'âge tapé par l'utilisateur :
+  /// « 5 », « 5 ans », « 5-7 », « 5 à 7 », « 5, 6, 8 », « 5 ans et 7 ans ».
+  /// Retourne l'ensemble des âges voulus, ou null si rien d'exploitable.
+  static Set<int>? lireFiltreAges(String saisie) {
+    var t = saisie.toLowerCase().trim();
+    if (t.isEmpty) return null;
+    // Lecture mot par mot (les accents gênent les expressions régulières).
+    const ignores = {
+      'an', 'ans', 'les', 'des', 'élève', 'élèves', 'eleve', 'eleves',
+      'enfant', 'enfants', 'qui', 'ont', 'de', 'âge', 'age', 'agé', 'âgés',
+      'agés', 'âgé', 'ages', 'âges',
+    };
+    const vers = {'à', 'a', 'au', 'jusqu', 'jusque'};
+    const liaisons = {'et', 'ou'};
+    t = t
+        .replaceAll(RegExp(r"[’']"), ' ')
+        .replaceAll(';', ',')
+        .replaceAll(',', ' , ')
+        .replaceAll('-', ' - ');
+    t = t.split(RegExp(r'\s+')).map((m) {
+      if (ignores.contains(m)) return '';
+      if (vers.contains(m)) return '-';
+      if (liaisons.contains(m)) return ',';
+      return m;
+    }).join(' ');
+    if (!RegExp(r'^[\d\s,\-]+$').hasMatch(t)) return null;
+    final ages = <int>{};
+    for (final morceau in t.split(',')) {
+      final m = morceau.trim();
+      if (m.isEmpty) continue;
+      final bornes = m
+          .split('-')
+          .map((x) => x.trim())
+          .where((x) => x.isNotEmpty)
+          .map(int.tryParse)
+          .toList();
+      if (bornes.isEmpty || bornes.length > 2 || bornes.contains(null)) {
+        return null;
+      }
+      var a = bornes.first!;
+      var b = bornes.last!;
+      if (a > b) {
+        final x = a;
+        a = b;
+        b = x;
+      }
+      if (b > 120) return null;
+      for (var i = a; i <= b; i++) {
+        ages.add(i);
+      }
+    }
+    return ages.isEmpty ? null : ages;
+  }
+
+  /// Texte lisible d'un ensemble d'âges : « 5 ans », « 5 à 7 ans »,
+  /// « 5, 7 et 9 ans ».
+  static String libelleFiltreAges(Set<int> ages) {
+    final l = ages.toList()..sort();
+    if (l.length == 1) return formaterAge(l.first);
+    final continu = l.last - l.first == l.length - 1;
+    if (continu) return "${l.first} à ${l.last} ans";
+    return "${l.sublist(0, l.length - 1).join(', ')} et ${l.last} ans";
+  }
+
   /// "12 ans", "1 an", "0 an"
   static String formaterAge(int age) => age <= 1 ? "$age an" : "$age ans";
 
