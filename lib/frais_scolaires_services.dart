@@ -3744,6 +3744,34 @@ extension FraisScolairesServices on FraisScolaires {
                 "cet ordinateur ET sur un autre : la version du serveur a été "
                 "conservée. Vérifiez les frais dans Paramètres.");
       }
+      // 🛡️ Retenues : ne jamais les perdre parce qu'un autre ordinateur
+      // (ancienne version sans retenues, ou frais modifiés ailleurs) a
+      // envoyé sa configuration. On garde celles de cet ordinateur quand
+      // le serveur n'en parle pas, ou quand elles ont changé ici alors
+      // qu'elles n'ont pas changé sur le serveur.
+      final List<RetenueRegle> retenuesLocales = config.retenues;
+      if (retenuesLocales.isNotEmpty) {
+        final Map<String, dynamic> brutServeur =
+            Map<String, dynamic>.from(serverData['config'] as Map? ?? {});
+        final String retServeur =
+            _syncCanon({'r': serverConfig.toJson()['retenues']});
+        final String retLocale = _syncCanon({'r': config.toJson()['retenues']});
+        String? retBase;
+        try {
+          if (_syncBaseConfigJson != null) {
+            final base = SchoolConfig.fromJson(Map<String, dynamic>.from(
+                json.decode(_syncBaseConfigJson!) as Map));
+            retBase = _syncCanon({'r': base.toJson()['retenues']});
+          }
+        } catch (_) {}
+        final bool serveurSansRetenues = !brutServeur.containsKey('retenues');
+        final bool changeesIci = retBase == null
+            ? serverConfig.retenues.isEmpty
+            : retLocale != retBase && retServeur == retBase;
+        if (serveurSansRetenues || changeesIci) {
+          serverConfig.retenues = retenuesLocales;
+        }
+      }
       config = serverConfig;
     }
 

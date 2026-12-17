@@ -37,7 +37,9 @@ class ReparationReglages {
   static Future<void> verifier() async {
     if (kIsWeb || !(Platform.isWindows || Platform.isLinux)) return;
     try {
-      await verifierDossier(await getApplicationSupportDirectory());
+      final dir = await getApplicationSupportDirectory();
+      await verifierDossier(dir);
+      await recupererDossierRenomme(dir);
     } catch (e) {
       // Ne jamais empêcher le démarrage.
       debugPrint('ReparationReglages : $e');
@@ -102,6 +104,55 @@ class ReparationReglages {
     } catch (e) {
       // Ne jamais empêcher le démarrage.
       debugPrint('ReparationReglages : $e');
+    }
+  }
+
+  /// Nom du dossier de réglages utilisé par erreur par la version du
+  /// 2026-12-16 (nom du programme Windows changé en « EduPay School RDC ») :
+  /// les écoles mises à jour se retrouvaient sans code d'école ni montants
+  /// du rapport. Le nom est revenu à « c_schollapp ».
+  static const String dossierRenomme = 'EduPay School RDC';
+
+  /// Récupère les réglages enregistrés dans le dossier [dossierRenomme]
+  /// (voisin de [dir]) : chaque réglage absent ici y est repris ; ceux qui
+  /// existent déjà ici (les plus anciens, les bons) sont gardés, sauf le
+  /// jeton d'appareil, pris du dossier renommé (le plus récent donné par le
+  /// serveur). Le fichier repris est ensuite renommé « .recupere_... » pour
+  /// ne pas être repris deux fois (jamais supprimé).
+  @visibleForTesting
+  static Future<void> recupererDossierRenomme(Directory dir) async {
+    try {
+      final sep = Platform.pathSeparator;
+      final autre = File(
+          '${dir.parent.path}$sep$dossierRenomme$sep$_nom.json');
+      if (dir.path.endsWith(dossierRenomme)) return;
+      final Map<String, Object?>? reprise = await _lireValide(autre);
+      if (reprise == null || reprise.isEmpty) return;
+
+      final fichier = File('${dir.path}$sep$_nom.json');
+      final Map<String, Object?> actuel =
+          await _lireValide(fichier) ?? <String, Object?>{};
+      final Map<String, Object?> fusion = Map<String, Object?>.from(actuel);
+      int repris = 0;
+      reprise.forEach((cle, valeur) {
+        final bool jeton = cle == 'flutter.deviceToken';
+        if (!fusion.containsKey(cle) || (jeton && valeur != null)) {
+          if (fusion[cle] != valeur) repris++;
+          fusion[cle] = valeur;
+        }
+      });
+      if (!await dir.exists()) await dir.create(recursive: true);
+      if (repris > 0) await _ecrire(fichier, fusion);
+
+      final horodatage =
+          DateTime.now().toIso8601String().replaceAll(RegExp(r'[:.]'), '-');
+      await autre.rename(
+          '${autre.parent.path}$sep$_nom.recupere_$horodatage.json');
+      if (repris > 0) {
+        dernierMessage = 'Réglages de l\'école récupérés après la mise à jour.';
+      }
+    } catch (e) {
+      debugPrint('ReparationReglages (dossier renommé) : $e');
     }
   }
 
